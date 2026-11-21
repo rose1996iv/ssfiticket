@@ -50,4 +50,31 @@ class AdminOperationsRepositoryImpl implements AdminOperationsRepository {
 
   @override
   Future<List<MobileAuditEventItem>> listAuditLogs() => _remote.listAuditLogs();
+
+  @override
+  Future<AdminDeliveriesData> fetchDeliveries({
+    String status = 'ALL',
+    int limit = 40,
+  }) =>
+      _remote.getDeliveries(status: status, limit: limit);
+
+  @override
+  Future<AdminDeliveryRetryResult> retryDelivery(String deliveryId) =>
+      _remote.retryDelivery(deliveryId);
+
+  @override
+  Future<AdminPaymentScreenshotPreview> getPaymentScreenshotPreview(
+    String paymentId,
+  ) =>
+      _remote.getPaymentScreenshotPreview(paymentId);
+
+  @override
+  Future<AdminOrderResendEmailResult> resendOrderTicketEmail(String orderId) =>
+      _remote.resendOrderTicketEmail(orderId);
+
+  @override
+  Future<AdminOrderWhatsAppDelivery> prepareOrderWhatsAppDelivery(
+    String orderId,
+  ) =>
+      _remote.prepareOrderWhatsAppDelivery(orderId);
 }

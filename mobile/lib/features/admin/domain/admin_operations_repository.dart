@@ -28,4 +28,32 @@ abstract interface class AdminOperationsRepository {
 
   Future<List<MobileAuditEventItem>> listAuditLogs() =>
       Future.value(const <MobileAuditEventItem>[]);
+
+  Future<AdminDeliveriesData> fetchDeliveries({
+    String status = 'ALL',
+    int limit = 40,
+  }) =>
+      Future.value(const AdminDeliveriesData());
+
+  Future<AdminDeliveryRetryResult> retryDelivery(String deliveryId) =>
+      Future.error(UnimplementedError('retryDelivery not implemented'));
+
+  Future<AdminPaymentScreenshotPreview> getPaymentScreenshotPreview(
+    String paymentId,
+  ) =>
+      Future.error(
+        UnimplementedError('getPaymentScreenshotPreview not implemented'),
+      );
+
+  Future<AdminOrderResendEmailResult> resendOrderTicketEmail(String orderId) =>
+      Future.error(
+        UnimplementedError('resendOrderTicketEmail not implemented'),
+      );
+
+  Future<AdminOrderWhatsAppDelivery> prepareOrderWhatsAppDelivery(
+    String orderId,
+  ) =>
+      Future.error(
+        UnimplementedError('prepareOrderWhatsAppDelivery not implemented'),
+      );
 }

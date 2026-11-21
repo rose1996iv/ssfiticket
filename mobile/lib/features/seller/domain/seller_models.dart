@@ -342,6 +342,101 @@ class SellerCustomerItem {
   }
 }
 
+class SellerPaymentSettings {
+  const SellerPaymentSettings({
+    required this.sellerCode,
+    required this.displayName,
+    this.upiId,
+    this.accountName,
+    this.paymentInstructions,
+    required this.isQrActive,
+    required this.hasQrImage,
+    this.qrContentType,
+    this.qrPreviewUrl,
+    this.qrPreviewExpiresInSeconds,
+  });
+
+  final String sellerCode;
+  final String displayName;
+  final String? upiId;
+  final String? accountName;
+  final String? paymentInstructions;
+  final bool isQrActive;
+  final bool hasQrImage;
+  final String? qrContentType;
+  final String? qrPreviewUrl;
+  final int? qrPreviewExpiresInSeconds;
+
+  factory SellerPaymentSettings.fromEnvelope(Map<String, dynamic> envelope) {
+    final data = envelope['data'];
+    if (data is! Map<String, dynamic> ||
+        data['settings'] is! Map<String, dynamic>) {
+      throw const InvalidResponseFailure(
+        'Invalid seller payment settings envelope.',
+      );
+    }
+    final json = data['settings'] as Map<String, dynamic>;
+    return SellerPaymentSettings(
+      sellerCode: (json['sellerCode'] as String?) ?? '',
+      displayName: (json['displayName'] as String?) ?? 'Seller',
+      upiId: json['upiId'] as String?,
+      accountName: json['accountName'] as String?,
+      paymentInstructions: json['paymentInstructions'] as String?,
+      isQrActive: json['isQrActive'] == true,
+      hasQrImage: json['hasQrImage'] == true,
+      qrContentType: json['qrContentType'] as String?,
+      qrPreviewUrl: json['qrPreviewUrl'] as String?,
+      qrPreviewExpiresInSeconds:
+          (json['qrPreviewExpiresInSeconds'] as num?)?.toInt(),
+    );
+  }
+}
+
+class SellerRecommendationResult {
+  const SellerRecommendationResult({
+    required this.paymentId,
+    required this.orderId,
+    required this.orderNumber,
+    required this.paymentStatus,
+    required this.orderStatus,
+    required this.recommendation,
+    this.note,
+    required this.reviewedAt,
+  });
+
+  final String paymentId;
+  final String orderId;
+  final String orderNumber;
+  final String paymentStatus;
+  final String orderStatus;
+  final String recommendation;
+  final String? note;
+  final String reviewedAt;
+
+  factory SellerRecommendationResult.fromEnvelope(
+    Map<String, dynamic> envelope,
+  ) {
+    final data = envelope['data'];
+    if (data is! Map<String, dynamic> ||
+        data['recommendation'] is! Map<String, dynamic>) {
+      throw const InvalidResponseFailure(
+        'Invalid seller recommendation response envelope.',
+      );
+    }
+    final json = data['recommendation'] as Map<String, dynamic>;
+    return SellerRecommendationResult(
+      paymentId: (json['paymentId'] as String?) ?? '',
+      orderId: (json['orderId'] as String?) ?? '',
+      orderNumber: (json['orderNumber'] as String?) ?? '',
+      paymentStatus: (json['paymentStatus'] as String?) ?? 'SUBMITTED',
+      orderStatus: (json['orderStatus'] as String?) ?? 'PAYMENT_SUBMITTED',
+      recommendation: (json['recommendation'] as String?) ?? '',
+      note: json['note'] as String?,
+      reviewedAt: (json['reviewedAt'] as String?) ?? '',
+    );
+  }
+}
+
 class SellerDashboardData {
   const SellerDashboardData({
     required this.seller,

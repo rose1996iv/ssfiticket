@@ -121,6 +121,12 @@ const submitSellerUpiSchema = z.object({
     .max(120, "Payer name cannot exceed 120 characters.")
     .optional()
     .default(""),
+  paymentNote: z
+    .string()
+    .trim()
+    .max(300, "Payment note cannot exceed 300 characters.")
+    .optional()
+    .default(""),
 });
 
 const adminPaymentDecisionSchema = z.discriminatedUnion("action", [
@@ -252,6 +258,11 @@ export interface MobileAdminPaymentItem {
     fileSizeBytes: number;
     contentType: string | null;
   } | null;
+  events?: Array<{
+    id: string;
+    eventType: string;
+    createdAt: string;
+  }>;
   order: {
     id: string;
     orderNumber: string;
@@ -421,6 +432,7 @@ export interface MobileOperationsDependencies {
     orderId: string;
     utr: string | null;
     payerName: string | null;
+    paymentNote?: string | null;
   }) => Promise<void>;
   uploadSellerOrderScreenshot?: (input: {
     sellerId: string;
@@ -1141,7 +1153,13 @@ export function createDefaultMobileOperationsDeps(): MobileOperationsDependencie
       return String(orderId);
     },
 
-    async submitSellerManualUpiRpc({ sellerId, orderId, utr, payerName }) {
+    async submitSellerManualUpiRpc({
+      sellerId,
+      orderId,
+      utr,
+      payerName,
+      paymentNote,
+    }) {
       const { createSupabaseAdminClient } = await import("../supabase/admin.ts");
       const db = createSupabaseAdminClient();
       const { data: order, error: orderErr } = await db
@@ -1200,6 +1218,14 @@ export function createDefaultMobileOperationsDeps(): MobileOperationsDependencie
           throw new Error("SCREENSHOT_REQUIRED");
         }
         throw new Error("SUBMIT_FAILED");
+      }
+
+      if (paymentNote && paymentRecord?.id) {
+        await db
+          .from("payments")
+          .update({ seller_review_note: paymentNote })
+          .eq("id", paymentRecord.id)
+          .eq("order_id", orderId);
       }
     },
 
@@ -1492,7 +1518,22 @@ export function createDefaultMobileOperationsDeps(): MobileOperationsDependencie
         .maybeSingle();
       if (error) throw new Error("ADMIN_PAYMENT_DETAIL_FAILED");
       if (!data) return null;
-      return mapRawAdminPayment(data as Record<string, unknown>);
+      const mapped = mapRawAdminPayment(data as Record<string, unknown>);
+      const { data: evRows } = await db
+        .from("payment_events")
+        .select("id, event_type, created_at")
+        .eq("payment_id", paymentId)
+        .order("created_at", { ascending: false })
+        .limit(20);
+      mapped.events = (evRows ?? []).map((ev) => {
+        const e = ev as Record<string, unknown>;
+        return {
+          id: String(e.id ?? ""),
+          eventType: String(e.event_type ?? "EVENT"),
+          createdAt: String(e.created_at ?? ""),
+        };
+      });
+      return mapped;
     },
 
     async verifyPaymentAndIssueRpc({ paymentId, actorUserId }) {
@@ -2109,8 +2150,35 @@ export function createDefaultMobileOperationsDeps(): MobileOperationsDependencie
           .limit(20),
       ]);
 
+      const orderIds = (ordersRes.data ?? [])
+        .map((o) => String((o as Record<string, unknown>).id ?? ""))
+        .filter(Boolean);
+
+      const deliveryByOrderId = new Map<
+        string,
+        { status: string; sentAt: string | null }
+      >();
+      if (orderIds.length > 0) {
+        const { data: outboxRows } = await db
+          .from("customer_email_outbox")
+          .select("order_id, status, sent_at, created_at")
+          .in("order_id", orderIds)
+          .order("created_at", { ascending: false });
+        for (const r of outboxRows ?? []) {
+          const row = r as Record<string, unknown>;
+          const oid = String(row.order_id ?? "");
+          if (oid && !deliveryByOrderId.has(oid)) {
+            deliveryByOrderId.set(oid, {
+              status: String(row.status ?? "QUEUED"),
+              sentAt: row.sent_at ? String(row.sent_at) : null,
+            });
+          }
+        }
+      }
+
       const orders = (ordersRes.data ?? []).map((o) => {
         const row = o as Record<string, unknown>;
+        const oid = String(row.id ?? "");
         const sell = Array.isArray(row.sellers) ? row.sellers[0] : row.sellers;
         const pay = Array.isArray(row.payments)
           ? row.payments[0]
@@ -2124,8 +2192,9 @@ export function createDefaultMobileOperationsDeps(): MobileOperationsDependencie
             issuedAt: item.issued_at ? String(item.issued_at) : null,
           };
         });
+        const delivery = deliveryByOrderId.get(oid);
         return {
-          id: String(row.id ?? ""),
+          id: oid,
           orderNumber: String(row.order_number ?? ""),
           quantity: Number(row.quantity ?? 0),
           totalAmountPaise: Number(row.total_amount_paise ?? 0),
@@ -2148,6 +2217,8 @@ export function createDefaultMobileOperationsDeps(): MobileOperationsDependencie
             ?.rejection_reason
             ? String((pay as Record<string, unknown>).rejection_reason)
             : null,
+          deliveryStatus: delivery?.status ?? null,
+          deliverySentAt: delivery?.sentAt ?? null,
           tickets,
         };
       });
@@ -2789,6 +2860,9 @@ export async function handleMobileSellerOrderPaymentSubmitPost(
   const cleanPayerName = parsed.data.payerName
     ? parsed.data.payerName.trim()
     : null;
+  const cleanPaymentNote = parsed.data.paymentNote
+    ? parsed.data.paymentNote.trim()
+    : null;
 
   try {
     const sellerRes = await resolveAuthenticatedSeller(auth.user, resolvedDeps);
@@ -2800,6 +2874,7 @@ export async function handleMobileSellerOrderPaymentSubmitPost(
       orderId,
       utr: cleanUtr,
       payerName: cleanPayerName,
+      paymentNote: cleanPaymentNote,
     });
 
     const updatedOrder = await resolvedDeps.getSellerOrderById(
@@ -2834,7 +2909,7 @@ export async function handleMobileSellerOrderPaymentSubmitPost(
       return mobileError(
         400,
         "BAD_REQUEST",
-        "A payment confirmation screenshot is mandatory before submitting UTR reference."
+        "A payment confirmation screenshot is mandatory before submitting payment proof."
       );
     }
     if (code === "DUPLICATE_UTR_OR_SUBMISSION") {

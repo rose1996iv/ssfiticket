@@ -87,6 +87,135 @@ class AdminPaymentScreenshotMeta {
   }
 }
 
+class AdminPaymentEventItem {
+  const AdminPaymentEventItem({
+    required this.id,
+    required this.eventType,
+    required this.createdAt,
+  });
+
+  final String id;
+  final String eventType;
+  final String createdAt;
+
+  factory AdminPaymentEventItem.fromJson(Map<String, dynamic> json) {
+    return AdminPaymentEventItem(
+      id: (json['id'] as String?) ?? '',
+      eventType: (json['eventType'] as String?) ?? 'EVENT',
+      createdAt: (json['createdAt'] as String?) ?? '',
+    );
+  }
+}
+
+class AdminPaymentScreenshotPreview {
+  const AdminPaymentScreenshotPreview({
+    required this.url,
+    this.contentType,
+    required this.fileSizeBytes,
+    required this.expiresInSeconds,
+  });
+
+  final String url;
+  final String? contentType;
+  final int fileSizeBytes;
+  final int expiresInSeconds;
+
+  factory AdminPaymentScreenshotPreview.fromEnvelope(
+    Map<String, dynamic> envelope,
+  ) {
+    final data = envelope['data'];
+    if (data is! Map<String, dynamic> ||
+        data['preview'] is! Map<String, dynamic>) {
+      throw const InvalidResponseFailure(
+        'Invalid screenshot preview response envelope.',
+      );
+    }
+    final p = data['preview'] as Map<String, dynamic>;
+    return AdminPaymentScreenshotPreview(
+      url: (p['url'] as String?) ?? '',
+      contentType: p['contentType'] as String?,
+      fileSizeBytes: (p['fileSizeBytes'] as num?)?.toInt() ?? 0,
+      expiresInSeconds: (p['expiresInSeconds'] as num?)?.toInt() ?? 60,
+    );
+  }
+}
+
+class AdminOrderResendEmailResult {
+  const AdminOrderResendEmailResult({
+    required this.id,
+    required this.orderId,
+    required this.orderNumber,
+    required this.recipientMasked,
+    required this.status,
+  });
+
+  final String id;
+  final String orderId;
+  final String orderNumber;
+  final String recipientMasked;
+  final String status;
+
+  factory AdminOrderResendEmailResult.fromEnvelope(
+    Map<String, dynamic> envelope,
+  ) {
+    final data = envelope['data'];
+    if (data is! Map<String, dynamic> ||
+        data['delivery'] is! Map<String, dynamic>) {
+      throw const InvalidResponseFailure(
+        'Invalid resend email response envelope.',
+      );
+    }
+    final d = data['delivery'] as Map<String, dynamic>;
+    return AdminOrderResendEmailResult(
+      id: (d['id'] as String?) ?? '',
+      orderId: (d['orderId'] as String?) ?? '',
+      orderNumber: (d['orderNumber'] as String?) ?? '',
+      recipientMasked: (d['recipientMasked'] as String?) ?? '***',
+      status: (d['status'] as String?) ?? 'QUEUED',
+    );
+  }
+}
+
+class AdminOrderWhatsAppDelivery {
+  const AdminOrderWhatsAppDelivery({
+    required this.orderId,
+    required this.orderNumber,
+    required this.url,
+    required this.recipientMasked,
+    required this.ticketNumbers,
+    required this.messageText,
+  });
+
+  final String orderId;
+  final String orderNumber;
+  final String url;
+  final String recipientMasked;
+  final List<String> ticketNumbers;
+  final String messageText;
+
+  factory AdminOrderWhatsAppDelivery.fromEnvelope(
+    Map<String, dynamic> envelope,
+  ) {
+    final data = envelope['data'];
+    if (data is! Map<String, dynamic> ||
+        data['whatsapp'] is! Map<String, dynamic>) {
+      throw const InvalidResponseFailure(
+        'Invalid WhatsApp delivery response envelope.',
+      );
+    }
+    final w = data['whatsapp'] as Map<String, dynamic>;
+    final rawTickets = (w['ticketNumbers'] as List<dynamic>?) ?? const [];
+    return AdminOrderWhatsAppDelivery(
+      orderId: (w['orderId'] as String?) ?? '',
+      orderNumber: (w['orderNumber'] as String?) ?? '',
+      url: (w['url'] as String?) ?? '',
+      recipientMasked: (w['recipientMasked'] as String?) ?? '***',
+      ticketNumbers: rawTickets.map((e) => e.toString()).toList(growable: false),
+      messageText: (w['messageText'] as String?) ?? '',
+    );
+  }
+}
+
 class AdminPaymentQueueItem {
   const AdminPaymentQueueItem({
     required this.id,
@@ -114,6 +243,7 @@ class AdminPaymentQueueItem {
     this.sellerCode,
     this.sellerDisplayName,
     required this.tickets,
+    this.events = const [],
   });
 
   final String id;
@@ -141,6 +271,7 @@ class AdminPaymentQueueItem {
   final String? sellerCode;
   final String? sellerDisplayName;
   final List<SellerOrderTicket> tickets;
+  final List<AdminPaymentEventItem> events;
 
   double get amountInr => amountPaise / 100.0;
   bool get isAwaitingVerification => status == 'SUBMITTED';
@@ -155,6 +286,8 @@ class AdminPaymentQueueItem {
     final screenJson = json['screenshotMeta'] as Map<String, dynamic>?;
     final rawTickets =
         (order['tickets'] as List<dynamic>?) ?? const <dynamic>[];
+    final rawEvents =
+        (json['events'] as List<dynamic>?) ?? const <dynamic>[];
 
     return AdminPaymentQueueItem(
       id: (json['id'] as String?) ?? '',
@@ -186,6 +319,10 @@ class AdminPaymentQueueItem {
       tickets: rawTickets
           .whereType<Map<String, dynamic>>()
           .map(SellerOrderTicket.fromJson)
+          .toList(growable: false),
+      events: rawEvents
+          .whereType<Map<String, dynamic>>()
+          .map(AdminPaymentEventItem.fromJson)
           .toList(growable: false),
     );
   }
@@ -350,6 +487,145 @@ class AdminLookupResults {
           .whereType<Map<String, dynamic>>()
           .map(AdminLookupOrderItem.fromJson)
           .toList(growable: false),
+    );
+  }
+}
+
+class AdminDeliveryMetrics {
+  const AdminDeliveryMetrics({
+    this.totalQueued = 0,
+    this.totalSent = 0,
+    this.totalFailed = 0,
+    this.totalRetrying = 0,
+    this.totalSimulated = 0,
+  });
+
+  final int totalQueued;
+  final int totalSent;
+  final int totalFailed;
+  final int totalRetrying;
+  final int totalSimulated;
+
+  factory AdminDeliveryMetrics.fromJson(Map<String, dynamic> json) {
+    return AdminDeliveryMetrics(
+      totalQueued: (json['totalQueued'] as num?)?.toInt() ?? 0,
+      totalSent: (json['totalSent'] as num?)?.toInt() ?? 0,
+      totalFailed: (json['totalFailed'] as num?)?.toInt() ?? 0,
+      totalRetrying: (json['totalRetrying'] as num?)?.toInt() ?? 0,
+      totalSimulated: (json['totalSimulated'] as num?)?.toInt() ?? 0,
+    );
+  }
+}
+
+class AdminDeliveryItem {
+  const AdminDeliveryItem({
+    required this.id,
+    this.orderNumber,
+    required this.eventType,
+    required this.recipientMasked,
+    required this.status,
+    required this.attemptCount,
+    required this.maxAttempts,
+    required this.provider,
+    this.providerMessageId,
+    this.errorCategory,
+    required this.createdAt,
+    this.lastAttemptAt,
+    this.sentAt,
+    required this.canRetry,
+  });
+
+  final String id;
+  final String? orderNumber;
+  final String eventType;
+  final String recipientMasked;
+  final String status;
+  final int attemptCount;
+  final int maxAttempts;
+  final String provider;
+  final String? providerMessageId;
+  final String? errorCategory;
+  final String createdAt;
+  final String? lastAttemptAt;
+  final String? sentAt;
+  final bool canRetry;
+
+  factory AdminDeliveryItem.fromJson(Map<String, dynamic> json) {
+    return AdminDeliveryItem(
+      id: (json['id'] as String?) ?? '',
+      orderNumber: json['orderNumber'] as String?,
+      eventType: (json['eventType'] as String?) ?? 'TICKETS_ISSUED',
+      recipientMasked: (json['recipientMasked'] as String?) ?? '***',
+      status: (json['status'] as String?) ?? 'QUEUED',
+      attemptCount: (json['attemptCount'] as num?)?.toInt() ?? 0,
+      maxAttempts: (json['maxAttempts'] as num?)?.toInt() ?? 3,
+      provider: (json['provider'] as String?) ?? 'gmail_api',
+      providerMessageId: json['providerMessageId'] as String?,
+      errorCategory: json['errorCategory'] as String?,
+      createdAt: (json['createdAt'] as String?) ?? '',
+      lastAttemptAt: json['lastAttemptAt'] as String?,
+      sentAt: json['sentAt'] as String?,
+      canRetry: json['canRetry'] == true,
+    );
+  }
+}
+
+class AdminDeliveriesData {
+  const AdminDeliveriesData({
+    this.metrics = const AdminDeliveryMetrics(),
+    this.deliveries = const [],
+  });
+
+  final AdminDeliveryMetrics metrics;
+  final List<AdminDeliveryItem> deliveries;
+
+  factory AdminDeliveriesData.fromEnvelope(Map<String, dynamic> envelope) {
+    final data = envelope['data'];
+    if (data is! Map<String, dynamic>) {
+      throw const InvalidResponseFailure(
+        'Invalid admin deliveries response envelope.',
+      );
+    }
+    final metricsJson =
+        (data['metrics'] as Map<String, dynamic>?) ?? const <String, dynamic>{};
+    final raw = (data['deliveries'] as List<dynamic>?) ?? const <dynamic>[];
+    return AdminDeliveriesData(
+      metrics: AdminDeliveryMetrics.fromJson(metricsJson),
+      deliveries: raw
+          .whereType<Map<String, dynamic>>()
+          .map(AdminDeliveryItem.fromJson)
+          .toList(growable: false),
+    );
+  }
+}
+
+class AdminDeliveryRetryResult {
+  const AdminDeliveryRetryResult({
+    required this.id,
+    required this.status,
+    required this.attemptCount,
+    required this.maxAttempts,
+  });
+
+  final String id;
+  final String status;
+  final int attemptCount;
+  final int maxAttempts;
+
+  factory AdminDeliveryRetryResult.fromEnvelope(Map<String, dynamic> envelope) {
+    final data = envelope['data'];
+    if (data is! Map<String, dynamic> ||
+        data['delivery'] is! Map<String, dynamic>) {
+      throw const InvalidResponseFailure(
+        'Invalid delivery retry response envelope.',
+      );
+    }
+    final d = data['delivery'] as Map<String, dynamic>;
+    return AdminDeliveryRetryResult(
+      id: (d['id'] as String?) ?? '',
+      status: (d['status'] as String?) ?? 'QUEUED',
+      attemptCount: (d['attemptCount'] as num?)?.toInt() ?? 0,
+      maxAttempts: (d['maxAttempts'] as num?)?.toInt() ?? 3,
     );
   }
 }

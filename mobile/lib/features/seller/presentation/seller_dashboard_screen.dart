@@ -4,11 +4,15 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../../app/router/route_paths.dart';
+import '../../../core/design_system/design_system.dart';
+import '../../../core/errors/app_failure.dart';
 import '../../auth/domain/auth_identity.dart';
 import '../../auth/domain/auth_state.dart';
 import '../../auth/presentation/auth_controller.dart';
 import '../domain/seller_models.dart';
 import 'seller_operations_controller.dart';
+import 'seller_payment_panel.dart';
+import 'seller_payment_settings_view.dart';
 
 class SellerDashboardScreen extends ConsumerStatefulWidget {
   const SellerDashboardScreen({super.key});
@@ -24,9 +28,36 @@ class _SellerDashboardScreenState extends ConsumerState<SellerDashboardScreen> {
   final _emailCtrl = TextEditingController();
   final _customerLookupCtrl = TextEditingController();
   final _orderSearchCtrl = TextEditingController();
-  final _utrCtrl = TextEditingController();
   final _payerNameCtrl = TextEditingController();
+  final _paymentNoteCtrl = TextEditingController();
   int _quantity = 1;
+
+  static const _destinations = [
+    NavDestinationItem(
+      label: 'Sales Overview',
+      shortLabel: 'Overview',
+      icon: Icons.dashboard_outlined,
+      selectedIcon: Icons.dashboard,
+    ),
+    NavDestinationItem(
+      label: 'New Sale',
+      shortLabel: 'Sell',
+      icon: Icons.add_shopping_cart_outlined,
+      selectedIcon: Icons.add_shopping_cart,
+    ),
+    NavDestinationItem(
+      label: 'My Orders',
+      shortLabel: 'Orders',
+      icon: Icons.receipt_long_outlined,
+      selectedIcon: Icons.receipt_long,
+    ),
+    NavDestinationItem(
+      label: 'Payment Settings',
+      shortLabel: 'UPI QR',
+      icon: Icons.qr_code_2_outlined,
+      selectedIcon: Icons.qr_code_2,
+    ),
+  ];
 
   @override
   void initState() {
@@ -47,8 +78,8 @@ class _SellerDashboardScreenState extends ConsumerState<SellerDashboardScreen> {
     _emailCtrl.dispose();
     _customerLookupCtrl.dispose();
     _orderSearchCtrl.dispose();
-    _utrCtrl.dispose();
     _payerNameCtrl.dispose();
+    _paymentNoteCtrl.dispose();
     super.dispose();
   }
 
@@ -62,6 +93,33 @@ class _SellerDashboardScreenState extends ConsumerState<SellerDashboardScreen> {
     });
   }
 
+  int _tabToIndex(SellerWorkspaceTab tab) => switch (tab) {
+        SellerWorkspaceTab.overview => 0,
+        SellerWorkspaceTab.newOrder => 1,
+        SellerWorkspaceTab.myOrders => 2,
+        SellerWorkspaceTab.paymentSettings => 3,
+      };
+
+  void _selectTabIndex(
+    int index,
+    SellerOperationsState opsState,
+    SellerOperationsController opsCtrl,
+  ) {
+    final tab = switch (index) {
+      1 => SellerWorkspaceTab.newOrder,
+      2 => SellerWorkspaceTab.myOrders,
+      3 => SellerWorkspaceTab.paymentSettings,
+      _ => SellerWorkspaceTab.overview,
+    };
+    opsCtrl.setTab(tab);
+    if (tab == SellerWorkspaceTab.myOrders && opsState.orders.isEmpty) {
+      opsCtrl.loadOrders();
+    } else if (tab == SellerWorkspaceTab.paymentSettings &&
+        opsState.paymentSettings == null) {
+      opsCtrl.loadPaymentSettings();
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final authState = ref.watch(authControllerProvider);
@@ -70,191 +128,144 @@ class _SellerDashboardScreenState extends ConsumerState<SellerDashboardScreen> {
     final allowedWorkspaces = identity?.allowedWorkspaces ?? const [];
     final opsState = ref.watch(sellerOperationsControllerProvider);
     final opsCtrl = ref.read(sellerOperationsControllerProvider.notifier);
-
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('SSFI • Seller'),
-        actions: [
-          IconButton(
-            tooltip: 'Refresh session and roles',
-            icon: const Icon(Icons.refresh),
-            onPressed: () {
-              ref.read(authControllerProvider.notifier).refreshRoles();
-              opsCtrl.loadDashboard();
-            },
-          ),
-          IconButton(
-            tooltip: 'Profile',
-            icon: const Icon(Icons.person_outline),
-            onPressed: () => context.push(RoutePaths.profile),
-          ),
-          IconButton(
-            tooltip: 'Sign out',
-            icon: const Icon(Icons.logout),
-            onPressed: () =>
-                ref.read(authControllerProvider.notifier).signOut(),
-          ),
-        ],
-      ),
-      body: SafeArea(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.all(20),
-          child: Center(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 880),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  _buildHeaderCard(context, identity, allowedWorkspaces, opsState),
-                  const SizedBox(height: 16),
-                  _buildTabSelector(opsState, opsCtrl),
-                  const SizedBox(height: 16),
-                  if (opsState.lastSuccessNotice != null) ...[
-                    Card(
-                      color: Colors.green.shade50,
-                      child: Padding(
-                        padding: const EdgeInsets.all(14),
-                        child: Row(
-                          children: [
-                            Icon(Icons.check_circle_outline,
-                                color: Colors.green.shade800),
-                            const SizedBox(width: 10),
-                            Expanded(
-                              child: Text(
-                                opsState.lastSuccessNotice!,
-                                style: TextStyle(
-                                  color: Colors.green.shade900,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                  ],
-                  if (opsState.selectedOrder != null) ...[
-                    _buildOrderDetailAndUpiCard(context, opsState, opsCtrl),
-                    const SizedBox(height: 16),
-                  ],
-                  switch (opsState.activeTab) {
-                    SellerWorkspaceTab.overview =>
-                      _buildOverviewTab(context, opsState, opsCtrl),
-                    SellerWorkspaceTab.newOrder =>
-                      _buildNewOrderTab(context, opsState, opsCtrl),
-                    SellerWorkspaceTab.myOrders =>
-                      _buildMyOrdersTab(context, opsState, opsCtrl),
-                  },
-                ],
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildHeaderCard(
-    BuildContext context,
-    AuthIdentity? identity,
-    List<AppWorkspace> allowedWorkspaces,
-    SellerOperationsState opsState,
-  ) {
     final seller = opsState.dashboard?.seller;
     final campaign = opsState.dashboard?.campaign;
 
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(20),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Expanded(
-                  child: Text(
-                    'Seller Workspace',
-                    style: Theme.of(context)
-                        .textTheme
-                        .titleLarge
-                        ?.copyWith(fontWeight: FontWeight.bold),
-                  ),
-                ),
-                if (seller != null)
-                  Chip(
-                    label: Text(seller.sellerCode),
-                    visualDensity: VisualDensity.compact,
-                  ),
-              ],
-            ),
-            const SizedBox(height: 6),
-            const Text(
-              'Authoritative SELLER workspace foundation. Direct sales, own-order tracking, and payment QR status will connect in subsequent phases.',
-            ),
-            if (seller != null) ...[
-              const SizedBox(height: 8),
-              Text(
-                '${seller.displayName} • Payment QR: ${seller.isQrActive ? 'ACTIVE' : 'INACTIVE'}'
-                '${seller.upiId != null ? ' (${seller.upiId})' : ''}',
-                style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                      fontWeight: FontWeight.w600,
-                    ),
-              ),
-            ],
-            if (campaign != null) ...[
-              const SizedBox(height: 6),
-              Text(
-                'Campaign: ${campaign.status} • ₹${campaign.ticketPriceInr.toStringAsFixed(0)}/ticket • '
-                '${campaign.remainingTicketCount}/${campaign.totalTicketLimit} remaining',
-                style: Theme.of(context).textTheme.bodySmall,
-              ),
-            ],
-            if (identity?.email != null) ...[
-              const SizedBox(height: 8),
-              Text(
-                'Signed in as: ${identity!.email}',
-                style: Theme.of(context).textTheme.bodySmall,
-              ),
-            ],
-            if (allowedWorkspaces.length > 1) ...[
-              const SizedBox(height: 14),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: allowedWorkspaces.map((ws) {
-                  final selected = ws == AppWorkspace.seller;
-                  return ChoiceChip(
-                    label: Text(ws.label),
-                    selected: selected,
-                    onSelected: selected
-                        ? null
-                        : (_) {
-                            final ok = ref
-                                .read(authControllerProvider.notifier)
-                                .switchWorkspace(ws);
-                            if (ok && context.mounted) {
-                              context.go(ws.path);
-                            }
-                          },
-                  );
-                }).toList(),
-              ),
-            ],
-          ],
+    final offlineMsg = opsState.dashboardError is NetworkFailure
+        ? opsState.dashboardError!.message
+        : (opsState.ordersError is NetworkFailure
+            ? opsState.ordersError!.message
+            : null);
+
+    return AppScaffold(
+      title: 'SSFI • Seller',
+      destinations: _destinations,
+      selectedIndex: _tabToIndex(opsState.activeTab),
+      onDestinationSelected: (idx) => _selectTabIndex(idx, opsState, opsCtrl),
+      offlineMessage: offlineMsg,
+      onRetryOffline: () {
+        opsCtrl.loadDashboard();
+        if (opsState.activeTab == SellerWorkspaceTab.myOrders) {
+          opsCtrl.loadOrders();
+        }
+      },
+      onRefresh: () async {
+        await Future.wait([
+          ref.read(authControllerProvider.notifier).refreshRoles(),
+          opsCtrl.loadDashboard(),
+          if (opsState.activeTab == SellerWorkspaceTab.myOrders)
+            opsCtrl.loadOrders(),
+        ]);
+      },
+      actions: [
+        IconButton(
+          tooltip: 'Refresh session and roles',
+          icon: const Icon(Icons.refresh),
+          onPressed: () {
+            ref.read(authControllerProvider.notifier).refreshRoles();
+            opsCtrl.loadDashboard();
+          },
         ),
+        IconButton(
+          tooltip: 'Profile',
+          icon: const Icon(Icons.person_outline),
+          onPressed: () => context.push(RoutePaths.profile),
+        ),
+        IconButton(
+          tooltip: 'Sign out',
+          icon: const Icon(Icons.logout),
+          onPressed: () async {
+            final ok = await ConfirmationDialog.show(
+              context,
+              title: 'Sign Out',
+              message: 'End your Seller session on this device?',
+              confirmLabel: 'Sign Out',
+              isDestructive: true,
+            );
+            if (ok) {
+              await ref.read(authControllerProvider.notifier).signOut();
+            }
+          },
+        ),
+      ],
+      body: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          WelcomeHeader(
+            workspaceTitle: 'Seller Workspace',
+            subtitle:
+                'Direct ticket sales, customer orders, personal UPI payment proof submission, and issued ticket tracking.',
+            roleLabel: seller != null ? seller.sellerCode : 'SELLER',
+            identityEmail: identity?.email,
+            statusBadge: seller != null
+                ? StatusBadge(
+                    label: seller.isQrActive ? 'UPI QR ACTIVE' : 'QR INACTIVE',
+                    tone: seller.isQrActive
+                        ? StatusTone.success
+                        : StatusTone.warning,
+                  )
+                : null,
+            metaLine: campaign != null
+                ? '${seller?.displayName ?? 'Seller'} • '
+                    '₹${campaign.ticketPriceInr.toStringAsFixed(0)}/ticket • '
+                    '${campaign.remainingTicketCount}/${campaign.totalTicketLimit} remaining'
+                : null,
+            currentWorkspace: AppWorkspace.seller,
+            allowedWorkspaces: allowedWorkspaces,
+            onSwitchWorkspace: (ws) {
+              final ok = ref
+                  .read(authControllerProvider.notifier)
+                  .switchWorkspace(ws);
+              if (ok && context.mounted) {
+                context.go(ws.path);
+              }
+            },
+          ),
+          const SizedBox(height: AppSpacing.md),
+          _buildQuickSectionChips(opsState, opsCtrl),
+          const SizedBox(height: AppSpacing.md),
+          if (opsState.lastSuccessNotice != null) ...[
+            NoticeBanner(
+              message: opsState.lastSuccessNotice!,
+              tone: StatusTone.success,
+            ),
+            const SizedBox(height: AppSpacing.sm),
+          ],
+          if (opsState.selectedOrder != null) ...[
+            SellerPaymentPanel(
+              order: opsState.selectedOrder!,
+              seller: seller,
+              opsState: opsState,
+              opsCtrl: opsCtrl,
+              payerNameCtrl: _payerNameCtrl,
+              paymentNoteCtrl: _paymentNoteCtrl,
+            ),
+            const SizedBox(height: AppSpacing.md),
+          ],
+          switch (opsState.activeTab) {
+            SellerWorkspaceTab.overview =>
+              _buildOverviewTab(context, opsState, opsCtrl),
+            SellerWorkspaceTab.newOrder =>
+              _buildNewOrderTab(context, opsState, opsCtrl),
+            SellerWorkspaceTab.myOrders =>
+              _buildMyOrdersTab(context, opsState, opsCtrl),
+            SellerWorkspaceTab.paymentSettings => SellerPaymentSettingsView(
+                opsState: opsState,
+                opsCtrl: opsCtrl,
+              ),
+          },
+        ],
       ),
     );
   }
 
-  Widget _buildTabSelector(
+  Widget _buildQuickSectionChips(
     SellerOperationsState opsState,
     SellerOperationsController opsCtrl,
   ) {
     return Wrap(
-      spacing: 8,
-      runSpacing: 8,
+      spacing: AppSpacing.xs,
+      runSpacing: AppSpacing.xs,
       children: [
         ChoiceChip(
           label: const Text('Operational Overview'),
@@ -276,6 +287,17 @@ class _SellerDashboardScreenState extends ConsumerState<SellerDashboardScreen> {
             }
           },
         ),
+        ChoiceChip(
+          key: const Key('seller_tab_payment_settings_chip'),
+          label: const Text('Payment Settings & QR'),
+          selected: opsState.activeTab == SellerWorkspaceTab.paymentSettings,
+          onSelected: (_) {
+            opsCtrl.setTab(SellerWorkspaceTab.paymentSettings);
+            if (opsState.paymentSettings == null) {
+              opsCtrl.loadPaymentSettings();
+            }
+          },
+        ),
       ],
     );
   }
@@ -286,169 +308,224 @@ class _SellerDashboardScreenState extends ConsumerState<SellerDashboardScreen> {
     SellerOperationsController opsCtrl,
   ) {
     final metrics = opsState.dashboard?.metrics;
+    final campaign = opsState.dashboard?.campaign;
+    final seller = opsState.dashboard?.seller;
+    final recentOrders = opsState.dashboard?.recentOrders ?? const [];
+
+    if (opsState.isLoadingDashboard && opsState.dashboard == null) {
+      return const LoadingSkeleton(cardCount: 4, height: 88);
+    }
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (opsState.dashboardError != null)
-          Card(
-            color: Colors.red.shade50,
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    opsState.dashboardError!.message,
-                    style: TextStyle(color: Colors.red.shade900),
-                  ),
-                  const SizedBox(height: 8),
-                  OutlinedButton.icon(
-                    onPressed: opsCtrl.loadDashboard,
-                    icon: const Icon(Icons.refresh),
-                    label: const Text('Retry Dashboard Sync'),
-                  ),
-                ],
-              ),
-            ),
+        if (opsState.dashboardError != null &&
+            opsState.dashboardError is! NetworkFailure) ...[
+          ErrorState(
+            title: 'Seller Dashboard Error',
+            message: opsState.dashboardError!.message,
+            retryLabel: 'Retry Dashboard Sync',
+            onRetry: opsCtrl.loadDashboard,
           ),
+          const SizedBox(height: AppSpacing.md),
+        ],
         if (metrics != null) ...[
-          Wrap(
-            spacing: 12,
-            runSpacing: 12,
+          const SectionHeader(
+            title: 'Personal Sales Summary',
+            subtitle: 'Strictly scoped to your verified seller account',
+          ),
+          const SizedBox(height: AppSpacing.sm),
+          ResponsiveDashboardLayout(
+            compactColumns: 2,
+            mediumColumns: 2,
+            expandedColumns: 4,
             children: [
-              _buildMetricTile(
-                context,
-                label: 'Tickets Issued',
+              KPIStatCard(
+                title: 'Tickets Issued',
                 value: '${metrics.ticketsIssuedCount}',
+                subtitle: '${metrics.issuedOrdersCount} completed orders',
                 icon: Icons.confirmation_number_outlined,
+                tone: StatusTone.accent,
               ),
-              _buildMetricTile(
-                context,
-                label: 'Verified Collection',
+              KPIStatCard(
+                title: 'Verified Collection',
                 value: '₹${metrics.verifiedCollectionInr.toStringAsFixed(0)}',
+                subtitle: '${metrics.totalOrdersCount} total orders',
                 icon: Icons.currency_rupee,
+                tone: StatusTone.success,
               ),
-              _buildMetricTile(
-                context,
-                label: 'Pending Verification',
+              KPIStatCard(
+                title: 'Pending Verification',
                 value: '${metrics.pendingPaymentsCount}',
+                subtitle: 'Submitted for admin review',
                 icon: Icons.hourglass_top_outlined,
+                tone: metrics.pendingPaymentsCount > 0
+                    ? StatusTone.warning
+                    : StatusTone.neutral,
               ),
-              _buildMetricTile(
-                context,
-                label: 'Awaiting Payment',
+              KPIStatCard(
+                title: 'Awaiting Payment',
                 value: '${metrics.awaitingPaymentOrdersCount}',
+                subtitle: 'Needs screenshot & UTR',
                 icon: Icons.payment_outlined,
+                tone: metrics.awaitingPaymentOrdersCount > 0
+                    ? StatusTone.warning
+                    : StatusTone.neutral,
+                onTap: () {
+                  opsCtrl.setTab(SellerWorkspaceTab.myOrders);
+                  opsCtrl.loadOrders(status: 'PENDING_PAYMENT');
+                },
               ),
             ],
           ),
-          const SizedBox(height: 16),
+          const SizedBox(height: AppSpacing.md),
         ],
-        Card(
-          child: ListTile(
-            contentPadding: const EdgeInsets.all(16),
-            leading: const CircleAvatar(
-              child: Icon(Icons.point_of_sale_outlined),
+        if (campaign != null) ...[
+          AnalyticsCard(
+            title: 'Campaign Ticket Inventory',
+            subtitle: campaign.name,
+            primaryMetric:
+                '${campaign.remainingTicketCount} / ${campaign.totalTicketLimit} Remaining',
+            progress: campaign.totalTicketLimit > 0
+                ? campaign.soldTicketCount / campaign.totalTicketLimit
+                : 0,
+            progressLabel:
+                '${campaign.soldTicketCount} tickets issued • ₹${campaign.ticketPriceInr.toStringAsFixed(0)} per ticket',
+            trailingBadge: StatusBadge(
+              label: campaign.isSellingOpen ? 'SELLING OPEN' : campaign.status,
+              tone: campaign.isSellingOpen
+                  ? StatusTone.success
+                  : StatusTone.warning,
             ),
-            title: const Text(
-              'My Sales & Orders',
-              style: TextStyle(fontWeight: FontWeight.w600),
-            ),
-            subtitle: const Text('Seller-scoped orders & manual sale creation'),
-            trailing: const Icon(Icons.chevron_right),
-            onTap: () => opsCtrl.setTab(SellerWorkspaceTab.newOrder),
           ),
-        ),
-        const SizedBox(height: 12),
-        Card(
-          child: ListTile(
-            contentPadding: const EdgeInsets.all(16),
-            leading: const CircleAvatar(
-              child: Icon(Icons.qr_code_2_outlined),
+          const SizedBox(height: AppSpacing.md),
+        ],
+        const SectionHeader(title: 'Quick Sales Actions'),
+        const SizedBox(height: AppSpacing.sm),
+        ResponsiveDataList(
+          items: [
+            _moduleCard(
+              context,
+              icon: Icons.point_of_sale_outlined,
+              title: 'My Sales & Orders',
+              subtitle: 'Seller-scoped orders & manual sale creation',
+              onTap: () => opsCtrl.setTab(SellerWorkspaceTab.newOrder),
             ),
-            title: const Text(
-              'Payment QR Status',
-              style: TextStyle(fontWeight: FontWeight.w600),
-            ),
-            subtitle: Text(
-              opsState.dashboard?.seller != null
-                  ? (opsState.dashboard!.seller.isQrActive
-                      ? 'Active personal UPI QR (${opsState.dashboard!.seller.upiId ?? ''})'
+            _moduleCard(
+              context,
+              icon: Icons.qr_code_2_outlined,
+              title: 'Payment QR Status',
+              subtitle: seller != null
+                  ? (seller.isQrActive
+                      ? 'Active personal UPI QR (${seller.upiId ?? ''})'
                       : 'Personal payment QR inactive or unconfigured')
                   : 'Verified seller UPI QR status',
+              onTap: () {
+                opsCtrl.setTab(SellerWorkspaceTab.paymentSettings);
+                if (opsState.paymentSettings == null) {
+                  opsCtrl.loadPaymentSettings();
+                }
+              },
             ),
-          ),
+            _moduleCard(
+              context,
+              icon: Icons.confirmation_number_outlined,
+              title: 'Issued Tickets',
+              subtitle: 'Own customer orders, UTR status & issued tickets',
+              onTap: () {
+                opsCtrl.setTab(SellerWorkspaceTab.myOrders);
+                opsCtrl.loadOrders();
+              },
+            ),
+            _moduleCard(
+              context,
+              icon: Icons.forum_outlined,
+              title: 'Admin Messages',
+              subtitle: metrics != null
+                  ? '${metrics.unreadMessagesCount} unread notice(s)'
+                  : 'Seller support notices',
+            ),
+          ],
         ),
-        const SizedBox(height: 12),
-        Card(
-          child: ListTile(
-            contentPadding: const EdgeInsets.all(16),
-            leading: const CircleAvatar(
-              child: Icon(Icons.confirmation_number_outlined),
-            ),
-            title: const Text(
-              'Issued Tickets',
-              style: TextStyle(fontWeight: FontWeight.w600),
-            ),
-            subtitle: const Text('Own customer orders, UTR status & issued tickets'),
-            trailing: const Icon(Icons.chevron_right),
-            onTap: () {
+        const SizedBox(height: AppSpacing.md),
+        RecentActivityCard(
+          title: 'Recent Sales',
+          emptyMessage: 'No recent orders recorded yet.',
+          trailingAction: TextButton(
+            onPressed: () {
               opsCtrl.setTab(SellerWorkspaceTab.myOrders);
               opsCtrl.loadOrders();
             },
+            child: const Text('All Orders'),
           ),
-        ),
-        const SizedBox(height: 12),
-        Card(
-          child: ListTile(
-            contentPadding: const EdgeInsets.all(16),
-            leading: const CircleAvatar(
-              child: Icon(Icons.forum_outlined),
-            ),
-            title: const Text(
-              'Admin Messages',
-              style: TextStyle(fontWeight: FontWeight.w600),
-            ),
-            subtitle: Text(
-              metrics != null
-                  ? '${metrics.unreadMessagesCount} unread notice(s)'
-                  : 'Seller inbox placeholder (Phase 3.3+)',
-            ),
-          ),
+          items: recentOrders.take(5).map((order) {
+            return InkWell(
+              onTap: () {
+                _payerNameCtrl.text = order.payment.payerName ?? '';
+                _paymentNoteCtrl.clear();
+                opsCtrl.selectOrder(order);
+              },
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: AppSpacing.xxs),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '${order.orderNumber} • ${order.customerFullName}',
+                            style: const TextStyle(fontWeight: FontWeight.w600),
+                          ),
+                          Text(
+                            '${order.quantity} ticket(s) • ₹${order.totalAmountInr.toStringAsFixed(0)}',
+                            style: Theme.of(context).textTheme.bodySmall,
+                          ),
+                        ],
+                      ),
+                    ),
+                    StatusBadge(
+                      label: order.status,
+                      tone: order.isTicketsIssued
+                          ? StatusTone.success
+                          : StatusTone.warning,
+                    ),
+                  ],
+                ),
+              ),
+            );
+          }).toList(growable: false),
         ),
       ],
     );
   }
 
-  Widget _buildMetricTile(
+  Widget _moduleCard(
     BuildContext context, {
-    required String label,
-    required String value,
     required IconData icon,
+    required String title,
+    required String subtitle,
+    VoidCallback? onTap,
   }) {
-    return SizedBox(
-      width: 195,
-      child: Card(
-        child: Padding(
-          padding: const EdgeInsets.all(16),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Icon(icon, size: 20),
-              const SizedBox(height: 8),
-              Text(
-                value,
-                style: Theme.of(context)
-                    .textTheme
-                    .headlineSmall
-                    ?.copyWith(fontWeight: FontWeight.bold),
-              ),
-              const SizedBox(height: 4),
-              Text(label, style: Theme.of(context).textTheme.bodySmall),
-            ],
+    final semantic = AppSemanticColors.of(context);
+    return Card(
+      clipBehavior: Clip.antiAlias,
+      child: ListTile(
+        contentPadding: const EdgeInsets.all(AppSpacing.md),
+        leading: Container(
+          width: 40,
+          height: 40,
+          decoration: BoxDecoration(
+            color: semantic.surfaceSubtle,
+            borderRadius: BorderRadius.circular(AppRadii.sm),
           ),
+          alignment: Alignment.center,
+          child: Icon(icon, color: Theme.of(context).colorScheme.primary),
         ),
+        title: Text(title, style: const TextStyle(fontWeight: FontWeight.w600)),
+        subtitle: Text(subtitle),
+        trailing: onTap != null ? const Icon(Icons.chevron_right) : null,
+        onTap: onTap,
       ),
     );
   }
@@ -468,78 +545,53 @@ class _SellerDashboardScreenState extends ConsumerState<SellerDashboardScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'Existing Customer Lookup (Own Sales Only)',
-                  style: Theme.of(context)
-                      .textTheme
-                      .titleMedium
-                      ?.copyWith(fontWeight: FontWeight.bold),
-                ),
-                const SizedBox(height: 8),
-                Row(
-                  children: [
-                    Expanded(
-                      child: TextField(
-                        key: const Key('seller_customer_lookup_field'),
-                        controller: _customerLookupCtrl,
-                        decoration: const InputDecoration(
-                          labelText: 'Search by customer name, phone, or email',
-                          border: OutlineInputBorder(),
-                          isDense: true,
+        const SectionHeader(
+          title: 'Existing Customer Lookup (Own Sales Only)',
+          subtitle: 'Reuse details from your own prior customers',
+        ),
+        const SizedBox(height: AppSpacing.xs),
+        SearchAndFilterBar(
+          controller: _customerLookupCtrl,
+          fieldKey: const Key('seller_customer_lookup_field'),
+          buttonKey: const Key('seller_customer_lookup_button'),
+          labelText: 'Search by customer name, phone, or email',
+          actionLabel: 'Lookup',
+          isLoading: opsState.isSearchingCustomers,
+          errorText: opsState.customerLookupError?.message,
+          onSubmit: opsCtrl.searchCustomers,
+        ),
+        if (opsState.customerLookupResults.isNotEmpty) ...[
+          const SizedBox(height: AppSpacing.xs),
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(AppSpacing.sm),
+              child: Column(
+                children: opsState.customerLookupResults
+                    .map(
+                      (c) => ListTile(
+                        dense: true,
+                        title: Text(
+                          c.fullName,
+                          style: const TextStyle(fontWeight: FontWeight.w600),
                         ),
-                        onSubmitted: opsCtrl.searchCustomers,
+                        subtitle: Text(
+                          '${c.whatsappNumber} • ${c.email ?? 'No email'} (${c.totalOrdersWithSeller} order(s))',
+                        ),
+                        trailing: TextButton(
+                          onPressed: () => _applyCustomerLookup(c),
+                          child: const Text('Use Details'),
+                        ),
                       ),
-                    ),
-                    const SizedBox(width: 8),
-                    FilledButton.tonal(
-                      key: const Key('seller_customer_lookup_button'),
-                      onPressed: opsState.isSearchingCustomers
-                          ? null
-                          : () => opsCtrl.searchCustomers(
-                                _customerLookupCtrl.text,
-                              ),
-                      child: const Text('Lookup'),
-                    ),
-                  ],
-                ),
-                if (opsState.customerLookupError != null) ...[
-                  const SizedBox(height: 8),
-                  Text(
-                    opsState.customerLookupError!.message,
-                    style: TextStyle(color: Colors.red.shade800),
-                  ),
-                ],
-                if (opsState.customerLookupResults.isNotEmpty) ...[
-                  const SizedBox(height: 10),
-                  ...opsState.customerLookupResults.map(
-                    (c) => ListTile(
-                      dense: true,
-                      contentPadding: EdgeInsets.zero,
-                      title: Text(c.fullName),
-                      subtitle: Text(
-                        '${c.whatsappNumber} • ${c.email ?? 'No email'} (${c.totalOrdersWithSeller} order(s))',
-                      ),
-                      trailing: TextButton(
-                        onPressed: () => _applyCustomerLookup(c),
-                        child: const Text('Use Details'),
-                      ),
-                    ),
-                  ),
-                ],
-              ],
+                    )
+                    .toList(growable: false),
+              ),
             ),
           ),
-        ),
-        const SizedBox(height: 16),
+        ],
+        const SizedBox(height: AppSpacing.md),
         Card(
           child: Padding(
-            padding: const EdgeInsets.all(20),
+            padding: const EdgeInsets.all(AppSpacing.lg),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
@@ -548,32 +600,24 @@ class _SellerDashboardScreenState extends ConsumerState<SellerDashboardScreen> {
                   style: Theme.of(context)
                       .textTheme
                       .titleMedium
-                      ?.copyWith(fontWeight: FontWeight.bold),
+                      ?.copyWith(fontWeight: FontWeight.w700),
                 ),
-                const SizedBox(height: 12),
+                const SizedBox(height: AppSpacing.sm),
                 if (opsState.orderSubmissionError != null) ...[
-                  Container(
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      color: Colors.red.shade50,
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    child: Text(
-                      opsState.orderSubmissionError!.message,
-                      style: TextStyle(color: Colors.red.shade900),
-                    ),
+                  NoticeBanner(
+                    tone: StatusTone.error,
+                    message: opsState.orderSubmissionError!.message,
                   ),
-                  const SizedBox(height: 12),
+                  const SizedBox(height: AppSpacing.sm),
                 ],
                 TextField(
                   key: const Key('seller_order_name_field'),
                   controller: _nameCtrl,
                   decoration: const InputDecoration(
                     labelText: 'Customer Full Name *',
-                    border: OutlineInputBorder(),
                   ),
                 ),
-                const SizedBox(height: 12),
+                const SizedBox(height: AppSpacing.sm),
                 TextField(
                   key: const Key('seller_order_whatsapp_field'),
                   controller: _whatsappCtrl,
@@ -581,20 +625,18 @@ class _SellerDashboardScreenState extends ConsumerState<SellerDashboardScreen> {
                   decoration: const InputDecoration(
                     labelText: 'WhatsApp Number *',
                     hintText: '+91 98765 43210',
-                    border: OutlineInputBorder(),
                   ),
                 ),
-                const SizedBox(height: 12),
+                const SizedBox(height: AppSpacing.sm),
                 TextField(
                   key: const Key('seller_order_email_field'),
                   controller: _emailCtrl,
                   keyboardType: TextInputType.emailAddress,
                   decoration: const InputDecoration(
                     labelText: 'Customer Email Address *',
-                    border: OutlineInputBorder(),
                   ),
                 ),
-                const SizedBox(height: 16),
+                const SizedBox(height: AppSpacing.md),
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
@@ -614,10 +656,7 @@ class _SellerDashboardScreenState extends ConsumerState<SellerDashboardScreen> {
                         Text(
                           '$_quantity',
                           key: const Key('seller_order_qty_text'),
-                          style: Theme.of(context)
-                              .textTheme
-                              .titleMedium
-                              ?.copyWith(fontWeight: FontWeight.bold),
+                          style: AppTypography.kpiValue(context),
                         ),
                         IconButton(
                           key: const Key('seller_order_qty_increment'),
@@ -631,7 +670,7 @@ class _SellerDashboardScreenState extends ConsumerState<SellerDashboardScreen> {
                   ],
                 ),
                 Wrap(
-                  spacing: 8,
+                  spacing: AppSpacing.xs,
                   children: [1, 5, 10, 20].map((preset) {
                     return ActionChip(
                       label: Text('$preset'),
@@ -639,19 +678,23 @@ class _SellerDashboardScreenState extends ConsumerState<SellerDashboardScreen> {
                           ? () => setState(() => _quantity = preset)
                           : null,
                     );
-                  }).toList(),
+                  }).toList(growable: false),
                 ),
-                const SizedBox(height: 14),
+                const SizedBox(height: AppSpacing.md),
                 Text(
                   'Total Amount Due: ₹${totalInr.toStringAsFixed(2)}',
                   style: Theme.of(context)
                       .textTheme
                       .titleMedium
-                      ?.copyWith(fontWeight: FontWeight.bold),
+                      ?.copyWith(fontWeight: FontWeight.w700),
                 ),
-                const SizedBox(height: 16),
-                FilledButton(
+                const SizedBox(height: AppSpacing.md),
+                AppPrimaryButton(
                   key: const Key('seller_create_order_submit_button'),
+                  isLoading: opsState.isSubmittingOrder,
+                  label: opsState.isSubmittingOrder
+                      ? 'Creating Order...'
+                      : 'Create Order & View UPI Payment Instructions',
                   onPressed: opsState.isSubmittingOrder
                       ? null
                       : () async {
@@ -662,11 +705,6 @@ class _SellerDashboardScreenState extends ConsumerState<SellerDashboardScreen> {
                             quantity: _quantity,
                           );
                         },
-                  child: Text(
-                    opsState.isSubmittingOrder
-                        ? 'Creating Order...'
-                        : 'Create Order & View UPI Payment Instructions',
-                  ),
                 ),
               ],
             ),
@@ -684,284 +722,99 @@ class _SellerDashboardScreenState extends ConsumerState<SellerDashboardScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    Expanded(
-                      child: TextField(
-                        key: const Key('seller_orders_search_field'),
-                        controller: _orderSearchCtrl,
-                        decoration: const InputDecoration(
-                          labelText: 'Search own orders by number, customer, or UTR',
-                          border: OutlineInputBorder(),
-                          isDense: true,
-                        ),
-                        onSubmitted: (q) => opsCtrl.loadOrders(query: q),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    FilledButton.tonal(
-                      onPressed: () =>
-                          opsCtrl.loadOrders(query: _orderSearchCtrl.text),
-                      child: const Text('Filter'),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 10),
-                Wrap(
-                  spacing: 8,
-                  children: [
-                    'ALL',
-                    'PENDING_PAYMENT',
-                    'PAYMENT_SUBMITTED',
-                    'TICKETS_ISSUED',
-                  ].map((status) {
-                    return ChoiceChip(
-                      label: Text(status),
-                      selected: opsState.orderStatusFilter == status,
-                      onSelected: (_) => opsCtrl.loadOrders(status: status),
-                    );
-                  }).toList(),
-                ),
-              ],
-            ),
-          ),
+        SearchAndFilterBar(
+          controller: _orderSearchCtrl,
+          fieldKey: const Key('seller_orders_search_field'),
+          labelText: 'Search own orders by number, customer, or UTR',
+          actionLabel: 'Filter',
+          isLoading: opsState.isLoadingOrders,
+          filters: const [
+            'ALL',
+            'PENDING_PAYMENT',
+            'PAYMENT_SUBMITTED',
+            'TICKETS_ISSUED',
+          ],
+          selectedFilter: opsState.orderStatusFilter,
+          onSubmit: (q) => opsCtrl.loadOrders(query: q),
+          onFilterSelected: (status) => opsCtrl.loadOrders(status: status),
         ),
-        const SizedBox(height: 12),
-        if (opsState.ordersError != null)
-          Card(
-            color: Colors.red.shade50,
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    opsState.ordersError!.message,
-                    style: TextStyle(color: Colors.red.shade900),
-                  ),
-                  const SizedBox(height: 8),
-                  OutlinedButton(
-                    onPressed: () => opsCtrl.loadOrders(),
-                    child: const Text('Retry Loading Orders'),
-                  ),
-                ],
-              ),
-            ),
+        const SizedBox(height: AppSpacing.sm),
+        if (opsState.isLoadingOrders && opsState.orders.isEmpty)
+          const LoadingSkeleton(cardCount: 3, height: 88)
+        else if (opsState.ordersError != null &&
+            opsState.ordersError is! NetworkFailure)
+          ErrorState(
+            title: 'Unable to Load Orders',
+            message: opsState.ordersError!.message,
+            retryLabel: 'Retry Loading Orders',
+            onRetry: () => opsCtrl.loadOrders(),
           )
         else if (opsState.orders.isEmpty)
-          const Card(
-            child: Padding(
-              padding: EdgeInsets.all(24),
-              child: Text(
+          const EmptyState(
+            icon: Icons.receipt_long_outlined,
+            title: 'No Orders Found',
+            message:
                 'No orders found for your seller account matching the current filter.',
-                textAlign: TextAlign.center,
-              ),
-            ),
           )
         else
           ...opsState.orders.map(
-            (order) => Card(
-              child: ListTile(
-                contentPadding: const EdgeInsets.all(16),
-                title: Text(
-                  '${order.orderNumber} • ${order.customerFullName}',
-                  style: const TextStyle(fontWeight: FontWeight.bold),
-                ),
-                subtitle: Text(
-                  '${order.quantity} ticket(s) • ₹${order.totalAmountInr.toStringAsFixed(0)} • '
-                  'Order: ${order.status} • Payment: ${order.payment.status}'
-                  '${order.payment.utrReference != null ? ' • UTR: ${order.payment.utrReference}' : ''}',
-                ),
-                trailing: TextButton(
-                  onPressed: () {
-                    _utrCtrl.text = order.payment.utrReference ?? '';
-                    _payerNameCtrl.text = order.payment.payerName ?? '';
-                    opsCtrl.selectOrder(order);
-                  },
-                  child: Text(
-                    order.isAwaitingPayment ? 'Submit UPI' : 'View Detail',
+            (order) => Padding(
+              padding: const EdgeInsets.only(bottom: AppSpacing.xs),
+              child: Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(AppSpacing.md),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              '${order.orderNumber} • ${order.customerFullName}',
+                              style: Theme.of(context)
+                                  .textTheme
+                                  .titleSmall
+                                  ?.copyWith(fontWeight: FontWeight.w700),
+                            ),
+                          ),
+                          StatusBadge(
+                            label: order.status,
+                            tone: order.isTicketsIssued
+                                ? StatusTone.success
+                                : StatusTone.warning,
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: AppSpacing.xxs),
+                      Text(
+                        '${order.quantity} ticket(s) • ₹${order.totalAmountInr.toStringAsFixed(0)} • '
+                        'Payment: ${order.payment.status}'
+                        '${order.payment.utrReference != null ? ' • UTR: ${order.payment.utrReference}' : ''}',
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                      const SizedBox(height: AppSpacing.xs),
+                      Align(
+                        alignment: Alignment.centerRight,
+                        child: TextButton(
+                          onPressed: () {
+                            _payerNameCtrl.text = order.payment.payerName ?? '';
+                            _paymentNoteCtrl.clear();
+                            opsCtrl.selectOrder(order);
+                          },
+                          child: Text(
+                            order.isAwaitingPayment
+                                ? 'Submit Proof'
+                                : 'View Detail',
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
               ),
             ),
           ),
       ],
-    );
-  }
-
-  Widget _buildOrderDetailAndUpiCard(
-    BuildContext context,
-    SellerOperationsState opsState,
-    SellerOperationsController opsCtrl,
-  ) {
-    final order = opsState.selectedOrder!;
-    final upi = order.upiInstructions;
-
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(20),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Expanded(
-                  child: Text(
-                    'Order ${order.orderNumber} (${order.status})',
-                    style: Theme.of(context)
-                        .textTheme
-                        .titleMedium
-                        ?.copyWith(fontWeight: FontWeight.bold),
-                  ),
-                ),
-                IconButton(
-                  tooltip: 'Close order detail',
-                  onPressed: () => opsCtrl.selectOrder(null),
-                  icon: const Icon(Icons.close),
-                ),
-              ],
-            ),
-            const SizedBox(height: 6),
-            Text(
-              'Customer: ${order.customerFullName} • ${order.quantity} ticket(s) • '
-              'Amount Due: ₹${order.totalAmountInr.toStringAsFixed(2)} ${upi.currency}',
-            ),
-            const SizedBox(height: 8),
-            Text(
-              'UPI Payee: ${upi.payeeName} • UPI ID: ${upi.upiId ?? 'Not configured'}',
-              style: const TextStyle(fontWeight: FontWeight.w600),
-            ),
-            if (upi.upiUri != null && upi.upiUri!.isNotEmpty) ...[
-              const SizedBox(height: 4),
-              SelectableText(
-                'UPI Intent: ${upi.upiUri}',
-                style: Theme.of(context).textTheme.bodySmall,
-              ),
-            ],
-            if (order.payment.rejectionReason != null) ...[
-              const SizedBox(height: 8),
-              Text(
-                'Rejection Note: ${order.payment.rejectionReason}',
-                style: TextStyle(
-                  color: Colors.red.shade800,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ],
-            if (order.tickets.isNotEmpty) ...[
-              const SizedBox(height: 10),
-              Text(
-                'Issued Tickets (${order.tickets.length}): '
-                '${order.tickets.map((t) => t.ticketNumber).join(', ')}',
-                style: TextStyle(
-                  color: Colors.green.shade800,
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-            ],
-            if (order.isAwaitingPayment) ...[
-              const Divider(height: 24),
-              const Text(
-                'Step 1: Payment Confirmation Screenshot (Mandatory)',
-                style: TextStyle(fontWeight: FontWeight.bold),
-              ),
-              const SizedBox(height: 4),
-              Text(
-                order.payment.hasScreenshot
-                    ? 'Payment screenshot proof is securely uploaded to private storage.'
-                    : 'Upload a JPEG, PNG, or WebP payment screenshot (max 2 MB) before submitting UTR.',
-                style: Theme.of(context).textTheme.bodySmall,
-              ),
-              const SizedBox(height: 8),
-              if (opsState.screenshotUploadError != null) ...[
-                Text(
-                  opsState.screenshotUploadError!.message,
-                  style: TextStyle(color: Colors.red.shade900),
-                ),
-                const SizedBox(height: 8),
-              ],
-              OutlinedButton.icon(
-                key: const Key('seller_upload_screenshot_button'),
-                onPressed: opsState.isUploadingScreenshot
-                    ? null
-                    : () async {
-                        await opsCtrl.pickAndUploadScreenshot(order.id);
-                      },
-                icon: Icon(
-                  order.payment.hasScreenshot
-                      ? Icons.check_circle_outline
-                      : Icons.upload_file_outlined,
-                ),
-                label: Text(
-                  opsState.isUploadingScreenshot
-                      ? 'Uploading Screenshot...'
-                      : (order.payment.hasScreenshot
-                          ? 'Replace Payment Screenshot'
-                          : 'Upload Payment Screenshot (Required)'),
-                ),
-              ),
-              const Divider(height: 24),
-              const Text(
-                'Step 2: Submit Manual UPI Reference (UTR)',
-                style: TextStyle(fontWeight: FontWeight.bold),
-              ),
-              const SizedBox(height: 10),
-              if (opsState.upiSubmissionError != null) ...[
-                Text(
-                  opsState.upiSubmissionError!.message,
-                  style: TextStyle(color: Colors.red.shade900),
-                ),
-                const SizedBox(height: 8),
-              ],
-              TextField(
-                key: const Key('seller_upi_utr_field'),
-                controller: _utrCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'UTR / UPI Transaction Reference (min 6 chars)',
-                  border: OutlineInputBorder(),
-                  isDense: true,
-                ),
-              ),
-              const SizedBox(height: 10),
-              TextField(
-                key: const Key('seller_upi_payer_field'),
-                controller: _payerNameCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'Payer Account Holder Name (optional)',
-                  border: OutlineInputBorder(),
-                  isDense: true,
-                ),
-              ),
-              const SizedBox(height: 12),
-              FilledButton(
-                key: const Key('seller_submit_upi_button'),
-                onPressed: (opsState.isSubmittingUpi ||
-                        opsState.isUploadingScreenshot)
-                    ? null
-                    : () async {
-                        await opsCtrl.submitManualUpi(
-                          orderId: order.id,
-                          utr: _utrCtrl.text,
-                          payerName: _payerNameCtrl.text,
-                        );
-                      },
-                child: Text(
-                  opsState.isSubmittingUpi
-                      ? 'Submitting Payment Reference...'
-                      : 'Submit Manual UPI Payment Reference',
-                ),
-              ),
-            ],
-          ],
-        ),
-      ),
     );
   }
 }

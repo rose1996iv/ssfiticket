@@ -7,6 +7,7 @@ import 'app/app.dart';
 import 'app/theme/app_theme.dart';
 import 'core/config/app_config.dart';
 import 'core/security/secure_token_storage.dart';
+import 'core/theme/theme_controller.dart';
 import 'features/auth/presentation/auth_controller.dart';
 
 Future<void> main() async {
@@ -14,6 +15,7 @@ Future<void> main() async {
 
   final config = AppConfig.fromEnvironment();
   final secureStore = FlutterSecureKeyValueStore();
+  final initialThemeMode = await loadSavedThemeMode(secureStore);
 
   if (!config.isSupabaseConfigured) {
     runApp(const _MissingConfigApp());
@@ -34,6 +36,7 @@ Future<void> main() async {
       overrides: [
         appConfigProvider.overrideWithValue(config),
         secureKeyValueStoreProvider.overrideWithValue(secureStore),
+        initialThemeModeProvider.overrideWithValue(initialThemeMode),
       ],
       child: const SsfiLuckyDrawApp(),
     ),

@@ -1,9 +1,13 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:qr_flutter/qr_flutter.dart';
 
 import '../../../app/router/route_paths.dart';
+import '../../../core/design_system/design_system.dart';
+import '../../../core/errors/app_failure.dart';
 import '../../auth/domain/auth_identity.dart';
 import '../../auth/domain/auth_state.dart';
 import '../../auth/presentation/auth_controller.dart';
@@ -20,6 +24,27 @@ class CustomerDashboardScreen extends ConsumerStatefulWidget {
 class _CustomerDashboardScreenState
     extends ConsumerState<CustomerDashboardScreen> {
   final _ticketVerifyCtrl = TextEditingController();
+
+  static const _destinations = [
+    NavDestinationItem(
+      label: 'My Tickets',
+      shortLabel: 'Tickets',
+      icon: Icons.confirmation_number_outlined,
+      selectedIcon: Icons.confirmation_number,
+    ),
+    NavDestinationItem(
+      label: 'Order History',
+      shortLabel: 'Orders',
+      icon: Icons.shopping_bag_outlined,
+      selectedIcon: Icons.shopping_bag,
+    ),
+    NavDestinationItem(
+      label: 'Verify Ticket',
+      shortLabel: 'Verify',
+      icon: Icons.verified_outlined,
+      selectedIcon: Icons.verified,
+    ),
+  ];
 
   @override
   void initState() {
@@ -39,6 +64,18 @@ class _CustomerDashboardScreenState
     super.dispose();
   }
 
+  int _tabToIndex(CustomerWorkspaceTab tab) => switch (tab) {
+        CustomerWorkspaceTab.overviewAndTickets => 0,
+        CustomerWorkspaceTab.myOrders => 1,
+        CustomerWorkspaceTab.verifyTicket => 2,
+      };
+
+  CustomerWorkspaceTab _indexToTab(int index) => switch (index) {
+        1 => CustomerWorkspaceTab.myOrders,
+        2 => CustomerWorkspaceTab.verifyTicket,
+        _ => CustomerWorkspaceTab.overviewAndTickets,
+      };
+
   @override
   Widget build(BuildContext context) {
     final authState = ref.watch(authControllerProvider);
@@ -47,146 +84,112 @@ class _CustomerDashboardScreenState
     final allowedWorkspaces = identity?.allowedWorkspaces ?? const [];
     final custState = ref.watch(customerControllerProvider);
     final custCtrl = ref.read(customerControllerProvider.notifier);
+    final dash = custState.dashboard;
+    final customer = dash?.customer;
 
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('SSFI • Customer'),
-        actions: [
-          IconButton(
-            tooltip: 'Refresh session and roles',
-            icon: const Icon(Icons.refresh),
-            onPressed: () {
-              ref.read(authControllerProvider.notifier).refreshRoles();
-              custCtrl.loadDashboard();
+    final offlineMsg = custState.dashboardError is NetworkFailure
+        ? custState.dashboardError!.message
+        : null;
+
+    return AppScaffold(
+      title: 'SSFI • Customer',
+      destinations: _destinations,
+      selectedIndex: _tabToIndex(custState.activeTab),
+      onDestinationSelected: (idx) => custCtrl.setTab(_indexToTab(idx)),
+      offlineMessage: offlineMsg,
+      onRetryOffline: custCtrl.loadDashboard,
+      onRefresh: () async {
+        await Future.wait([
+          ref.read(authControllerProvider.notifier).refreshRoles(),
+          custCtrl.loadDashboard(),
+        ]);
+      },
+      actions: [
+        IconButton(
+          tooltip: 'Refresh session and roles',
+          icon: const Icon(Icons.refresh),
+          onPressed: () {
+            ref.read(authControllerProvider.notifier).refreshRoles();
+            custCtrl.loadDashboard();
+          },
+        ),
+        IconButton(
+          tooltip: 'Profile',
+          icon: const Icon(Icons.person_outline),
+          onPressed: () => context.push(RoutePaths.profile),
+        ),
+        IconButton(
+          tooltip: 'Sign out',
+          icon: const Icon(Icons.logout),
+          onPressed: () async {
+            final ok = await ConfirmationDialog.show(
+              context,
+              title: 'Sign Out',
+              message: 'End your Customer session on this device?',
+              confirmLabel: 'Sign Out',
+              isDestructive: true,
+            );
+            if (ok) {
+              await ref.read(authControllerProvider.notifier).signOut();
+            }
+          },
+        ),
+      ],
+      body: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          WelcomeHeader(
+            workspaceTitle: 'Customer Supporter Workspace',
+            subtitle:
+                'View your official digital tickets, track order & payment status, and verify lucky draw entries.',
+            roleLabel: 'SUPPORTER',
+            identityEmail: identity?.email,
+            statusBadge: dash != null
+                ? StatusBadge(
+                    label: 'Campaign: ${dash.campaignStatus}',
+                    tone: dash.campaignStatus == 'ACTIVE'
+                        ? StatusTone.success
+                        : StatusTone.neutral,
+                  )
+                : null,
+            metaLine: customer != null ? 'Supporter: ${customer.fullName}' : null,
+            currentWorkspace: AppWorkspace.customer,
+            allowedWorkspaces: allowedWorkspaces,
+            onSwitchWorkspace: (ws) {
+              final ok = ref
+                  .read(authControllerProvider.notifier)
+                  .switchWorkspace(ws);
+              if (ok && context.mounted) {
+                context.go(ws.path);
+              }
             },
           ),
-          IconButton(
-            tooltip: 'Profile',
-            icon: const Icon(Icons.person_outline),
-            onPressed: () => context.push(RoutePaths.profile),
-          ),
-          IconButton(
-            tooltip: 'Sign out',
-            icon: const Icon(Icons.logout),
-            onPressed: () =>
-                ref.read(authControllerProvider.notifier).signOut(),
-          ),
+          const SizedBox(height: AppSpacing.md),
+          _buildQuickSectionChips(custState, custCtrl),
+          const SizedBox(height: AppSpacing.md),
+          if (custState.isLoadingDashboard && custState.dashboard == null)
+            const LoadingSkeleton(cardCount: 3, height: 88)
+          else
+            switch (custState.activeTab) {
+              CustomerWorkspaceTab.overviewAndTickets =>
+                _buildOverviewAndTicketsTab(context, custState, custCtrl),
+              CustomerWorkspaceTab.myOrders =>
+                _buildMyOrdersTab(context, custState, custCtrl),
+              CustomerWorkspaceTab.verifyTicket =>
+                _buildVerifyTicketTab(context, custState, custCtrl),
+            },
         ],
       ),
-      body: SafeArea(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.all(20),
-          child: Center(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 880),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  _buildHeaderCard(
-                    context,
-                    identity,
-                    allowedWorkspaces,
-                    custState,
-                  ),
-                  const SizedBox(height: 16),
-                  _buildTabSelector(custState, custCtrl),
-                  const SizedBox(height: 16),
-                  switch (custState.activeTab) {
-                    CustomerWorkspaceTab.overviewAndTickets =>
-                      _buildOverviewAndTicketsTab(context, custState, custCtrl),
-                    CustomerWorkspaceTab.myOrders =>
-                      _buildMyOrdersTab(context, custState, custCtrl),
-                    CustomerWorkspaceTab.verifyTicket =>
-                      _buildVerifyTicketTab(context, custState, custCtrl),
-                  },
-                ],
-              ),
-            ),
-          ),
-        ),
-      ),
     );
   }
 
-  Widget _buildHeaderCard(
-    BuildContext context,
-    AuthIdentity? identity,
-    List<AppWorkspace> allowedWorkspaces,
-    CustomerState custState,
-  ) {
-    final customer = custState.dashboard?.customer;
-
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(20),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              'Customer Supporter Workspace',
-              style: Theme.of(context)
-                  .textTheme
-                  .titleLarge
-                  ?.copyWith(fontWeight: FontWeight.bold),
-            ),
-            const SizedBox(height: 6),
-            const Text(
-              'Customer-linked account workspace (kept strictly separate from staff RBAC roles). Order status, digital tickets, and certified draw results will connect in subsequent phases.',
-            ),
-            if (customer != null) ...[
-              const SizedBox(height: 8),
-              Text(
-                'Supporter: ${customer.fullName} • WhatsApp: ${customer.whatsappNumber}'
-                '${customer.email != null ? ' • ${customer.email}' : ''}',
-                style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                      fontWeight: FontWeight.w600,
-                    ),
-              ),
-            ],
-            if (identity?.email != null) ...[
-              const SizedBox(height: 12),
-              Text(
-                'Signed in as: ${identity!.email}',
-                style: Theme.of(context).textTheme.bodySmall,
-              ),
-            ],
-            if (allowedWorkspaces.length > 1) ...[
-              const SizedBox(height: 14),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: allowedWorkspaces.map((ws) {
-                  final selected = ws == AppWorkspace.customer;
-                  return ChoiceChip(
-                    label: Text(ws.label),
-                    selected: selected,
-                    onSelected: selected
-                        ? null
-                        : (_) {
-                            final ok = ref
-                                .read(authControllerProvider.notifier)
-                                .switchWorkspace(ws);
-                            if (ok && context.mounted) {
-                              context.go(ws.path);
-                            }
-                          },
-                  );
-                }).toList(),
-              ),
-            ],
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildTabSelector(
+  Widget _buildQuickSectionChips(
     CustomerState custState,
     CustomerController custCtrl,
   ) {
     return Wrap(
-      spacing: 8,
-      runSpacing: 8,
+      spacing: AppSpacing.xs,
+      runSpacing: AppSpacing.xs,
       children: [
         ChoiceChip(
           label: const Text('My Tickets & Overview'),
@@ -209,6 +212,86 @@ class _CustomerDashboardScreenState
     );
   }
 
+  Future<void> _showTicketQrDialog(
+    BuildContext context, {
+    required String ticketNumber,
+    required String orderNumber,
+    required String status,
+  }) async {
+    final config = ref.read(appConfigProvider);
+    final baseOrigin = config.apiBaseUrl
+        .replaceAll(RegExp(r'/api/mobile/v1/?$'), '')
+        .replaceAll(RegExp(r'/$'), '');
+    final verifyUrl = '$baseOrigin/verify/${Uri.encodeComponent(ticketNumber)}';
+
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) {
+        return AlertDialog(
+          key: const Key('customer_ticket_qr_dialog'),
+          title: Text('Ticket $ticketNumber'),
+          content: SizedBox(
+            width: 260,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  SizedBox(
+                    width: 216,
+                    height: 216,
+                    child: Container(
+                      padding: const EdgeInsets.all(AppSpacing.sm),
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(AppRadii.md),
+                      ),
+                      child: QrImageView(
+                        key: const Key('customer_ticket_qr_image'),
+                        data: verifyUrl,
+                        version: QrVersions.auto,
+                        size: 196,
+                        backgroundColor: Colors.white,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: AppSpacing.sm),
+                  Text(
+                    'Order: $orderNumber • Status: $status',
+                    style: Theme.of(dialogContext).textTheme.bodySmall,
+                    textAlign: TextAlign.center,
+                  ),
+                  const SizedBox(height: AppSpacing.xxs),
+                  Text(
+                    'Scan to verify this official SSFI Lucky Draw ticket online.',
+                    style: Theme.of(dialogContext).textTheme.labelSmall,
+                    textAlign: TextAlign.center,
+                  ),
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton.icon(
+              onPressed: () async {
+                await Clipboard.setData(ClipboardData(text: ticketNumber));
+                if (!dialogContext.mounted) return;
+                ScaffoldMessenger.of(dialogContext).showSnackBar(
+                  SnackBar(content: Text('Ticket $ticketNumber copied.')),
+                );
+              },
+              icon: const Icon(Icons.copy, size: 16),
+              label: const Text('Copy Ticket #'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(dialogContext).pop(),
+              child: const Text('Close'),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
   Widget _buildOverviewAndTicketsTab(
     BuildContext context,
     CustomerState custState,
@@ -216,134 +299,182 @@ class _CustomerDashboardScreenState
   ) {
     final dash = custState.dashboard;
     final tickets = dash?.tickets ?? const [];
+    final orders = dash?.orders ?? const [];
     final winners = dash?.certifiedWinners ?? const [];
+    final pendingPayments = orders
+        .where((o) =>
+            o.paymentStatus == 'PENDING' || o.paymentStatus == 'SUBMITTED')
+        .length;
+    final approvedPayments =
+        orders.where((o) => o.paymentStatus == 'VERIFIED').length;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (custState.dashboardError != null)
-          Card(
-            color: Colors.red.shade50,
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    custState.dashboardError!.message,
-                    style: TextStyle(color: Colors.red.shade900),
-                  ),
-                  const SizedBox(height: 8),
-                  OutlinedButton.icon(
-                    onPressed: custCtrl.loadDashboard,
-                    icon: const Icon(Icons.refresh),
-                    label: const Text('Retry Loading Supporter Data'),
-                  ),
-                ],
-              ),
-            ),
+        if (custState.dashboardError != null &&
+            custState.dashboardError is! NetworkFailure) ...[
+          ErrorState(
+            title: 'Unable to Load Supporter Data',
+            message: custState.dashboardError!.message,
+            retryLabel: 'Retry Loading Supporter Data',
+            onRetry: custCtrl.loadDashboard,
           ),
-        Card(
-          child: ListTile(
-            contentPadding: const EdgeInsets.all(16),
-            leading: const CircleAvatar(
-              child: Icon(Icons.confirmation_number_outlined),
+          const SizedBox(height: AppSpacing.md),
+        ],
+        ResponsiveDashboardLayout(
+          compactColumns: 2,
+          mediumColumns: 4,
+          expandedColumns: 4,
+          children: [
+            KPIStatCard(
+              title: 'My Lucky Draw Tickets',
+              value: '${tickets.length}',
+              subtitle: dash?.campaignName ?? 'Digital tickets',
+              icon: Icons.confirmation_number_outlined,
+              tone: StatusTone.accent,
+              onTap: () => custCtrl.setTab(CustomerWorkspaceTab.verifyTicket),
             ),
-            title: const Text(
-              'My Lucky Draw Tickets',
-              style: TextStyle(fontWeight: FontWeight.w600),
+            KPIStatCard(
+              title: 'Approved Payments',
+              value: '$approvedPayments',
+              subtitle: '${orders.length} total order(s)',
+              icon: Icons.verified_outlined,
+              tone: StatusTone.success,
+              onTap: () => custCtrl.setTab(CustomerWorkspaceTab.myOrders),
             ),
-            subtitle: Text(
-              dash != null
-                  ? '${tickets.length} issued ticket(s) in ${dash.campaignName}'
-                  : 'Digital tickets & verification',
+            KPIStatCard(
+              title: 'Pending Verification',
+              value: '$pendingPayments',
+              subtitle: 'Awaiting admin review',
+              icon: Icons.hourglass_top_outlined,
+              tone:
+                  pendingPayments > 0 ? StatusTone.warning : StatusTone.neutral,
+              onTap: () => custCtrl.setTab(CustomerWorkspaceTab.myOrders),
             ),
-            trailing: const Icon(Icons.chevron_right),
-            onTap: () => custCtrl.setTab(CustomerWorkspaceTab.verifyTicket),
-          ),
+            KPIStatCard(
+              title: 'Certified Winners',
+              value: '${winners.length}',
+              subtitle: winners.isNotEmpty
+                  ? 'Ticket-number-only results'
+                  : 'Draw results pending',
+              icon: Icons.emoji_events_outlined,
+              tone: StatusTone.neutral,
+            ),
+          ],
         ),
-        const SizedBox(height: 12),
-        Card(
-          child: ListTile(
-            contentPadding: const EdgeInsets.all(16),
-            leading: const CircleAvatar(
-              child: Icon(Icons.shopping_bag_outlined),
-            ),
-            title: const Text(
-              'My Orders',
-              style: TextStyle(fontWeight: FontWeight.w600),
-            ),
-            subtitle: Text(
-              dash != null
-                  ? '${dash.orders.length} order(s) on file'
-                  : 'Order & payment status history',
-            ),
-            trailing: const Icon(Icons.chevron_right),
-            onTap: () => custCtrl.setTab(CustomerWorkspaceTab.myOrders),
-          ),
-        ),
-        const SizedBox(height: 12),
-        Card(
-          child: ListTile(
-            contentPadding: const EdgeInsets.all(16),
-            leading: const CircleAvatar(
-              child: Icon(Icons.emoji_events_outlined),
-            ),
-            title: const Text(
-              'Certified Winners',
-              style: TextStyle(fontWeight: FontWeight.w600),
-            ),
-            subtitle: Text(
-              winners.isNotEmpty
-                  ? 'Winning tickets: ${winners.map((w) => '#${w.prizeNumber} ${w.ticketNumber}').join(' • ')}'
-                  : 'Public draw results (ticket-number-only privacy policy)',
-            ),
-          ),
-        ),
+        const SizedBox(height: AppSpacing.md),
         if (dash != null) ...[
-          const SizedBox(height: 16),
-          Text(
-            'Issued Ticket History (${tickets.length})',
-            style: Theme.of(context)
-                .textTheme
-                .titleMedium
-                ?.copyWith(fontWeight: FontWeight.bold),
+          SectionHeader(
+            title: 'Issued Ticket History (${tickets.length})',
+            subtitle: 'Tap any issued ticket to verify its official draw status',
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: AppSpacing.sm),
           if (tickets.isEmpty)
-            const Card(
-              child: Padding(
-                padding: EdgeInsets.all(20),
-                child: Text(
+            const EmptyState(
+              icon: Icons.confirmation_number_outlined,
+              title: 'No Issued Tickets Yet',
+              message:
                   'No issued tickets yet. Tickets appear here automatically once your order payment is verified.',
-                  textAlign: TextAlign.center,
-                ),
-              ),
             )
           else
-            ...tickets.map(
-              (t) => Card(
-                child: ListTile(
-                  leading: const Icon(Icons.confirmation_number_outlined),
-                  title: Text(
-                    t.ticketNumber,
-                    style: const TextStyle(fontWeight: FontWeight.bold),
+            ResponsiveDataList(
+              items: tickets.map((t) {
+                return Card(
+                  child: ListTile(
+                    leading: CircleAvatar(
+                      backgroundColor:
+                          AppSemanticColors.of(context).accentContainer,
+                      child: Icon(
+                        Icons.confirmation_number_outlined,
+                        color: AppSemanticColors.of(context).onAccentContainer,
+                      ),
+                    ),
+                    title: Text(
+                      t.ticketNumber,
+                      style: const TextStyle(fontWeight: FontWeight.w700),
+                    ),
+                    subtitle: Text('Order: ${t.orderNumber}'),
+                    trailing: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        StatusBadge(
+                          label: t.status,
+                          tone: t.status == 'ISSUED'
+                              ? StatusTone.success
+                              : StatusTone.neutral,
+                        ),
+                        IconButton(
+                          key: Key('customer_ticket_qr_btn_${t.ticketNumber}'),
+                          tooltip: 'Show Ticket QR',
+                          icon: const Icon(Icons.qr_code_2),
+                          onPressed: () => _showTicketQrDialog(
+                            context,
+                            ticketNumber: t.ticketNumber,
+                            orderNumber: t.orderNumber,
+                            status: t.status,
+                          ),
+                        ),
+                        TextButton(
+                          onPressed: () {
+                            _ticketVerifyCtrl.text = t.ticketNumber;
+                            custCtrl.setTab(CustomerWorkspaceTab.verifyTicket);
+                            custCtrl.verifyTicket(t.ticketNumber);
+                          },
+                          child: const Text('Verify'),
+                        ),
+                      ],
+                    ),
                   ),
-                  subtitle: Text(
-                    'Order: ${t.orderNumber} • Status: ${t.status}',
-                  ),
-                  trailing: TextButton(
-                    onPressed: () {
-                      _ticketVerifyCtrl.text = t.ticketNumber;
-                      custCtrl.setTab(CustomerWorkspaceTab.verifyTicket);
-                      custCtrl.verifyTicket(t.ticketNumber);
-                    },
-                    child: const Text('Verify'),
-                  ),
-                ),
-              ),
+                );
+              }).toList(growable: false),
             ),
+          const SizedBox(height: AppSpacing.md),
         ],
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(AppSpacing.md),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Icon(
+                      Icons.emoji_events_outlined,
+                      color: AppSemanticColors.of(context).accent,
+                    ),
+                    const SizedBox(width: AppSpacing.xs),
+                    Expanded(
+                      child: Text(
+                        'Draw Information & Certified Results',
+                        style: Theme.of(context).textTheme.titleMedium,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: AppSpacing.xs),
+                Text(
+                  winners.isNotEmpty
+                      ? 'Winning tickets: ${winners.map((w) => '#${w.prizeNumber} ${w.ticketNumber}').join(' • ')}'
+                      : 'Public draw results follow SSFI ticket-number-only privacy protection. Certified winners will appear here after draw execution.',
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: AppSpacing.sm),
+        Card(
+          child: ListTile(
+            leading: const Icon(Icons.help_outline),
+            title: const Text(
+              'Help & Support',
+              style: TextStyle(fontWeight: FontWeight.w600),
+            ),
+            subtitle: const Text(
+              'For ticket or payment queries, contact your authorized SSFI fundraising coordinator with your order number.',
+            ),
+          ),
+        ),
       ],
     );
   }
@@ -354,63 +485,100 @@ class _CustomerDashboardScreenState
     CustomerController custCtrl,
   ) {
     final orders = custState.dashboard?.orders ?? const [];
+    final semantic = AppSemanticColors.of(context);
 
     if (orders.isEmpty) {
-      return const Card(
-        child: Padding(
-          padding: EdgeInsets.all(24),
-          child: Text(
-            'No orders found for your customer account yet.',
-            textAlign: TextAlign.center,
-          ),
-        ),
+      return const EmptyState(
+        icon: Icons.shopping_bag_outlined,
+        title: 'No Orders Yet',
+        message: 'No orders found for your customer account yet.',
       );
     }
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: orders
-          .map(
-            (o) => Card(
+      children: [
+        SectionHeader(
+          title: 'Order & Payment History (${orders.length})',
+          subtitle: 'Only orders linked to your verified customer profile',
+        ),
+        const SizedBox(height: AppSpacing.sm),
+        ...orders.map(
+          (o) => Padding(
+            padding: const EdgeInsets.only(bottom: AppSpacing.xs),
+            child: Card(
               child: Padding(
-                padding: const EdgeInsets.all(16),
+                padding: const EdgeInsets.all(AppSpacing.md),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
-                      '${o.orderNumber} • ₹${o.totalAmountInr.toStringAsFixed(0)} (${o.quantity} ticket(s))',
-                      style: const TextStyle(fontWeight: FontWeight.bold),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            '${o.orderNumber} • ₹${o.totalAmountInr.toStringAsFixed(0)} (${o.quantity} ticket(s))',
+                            style: Theme.of(context)
+                                .textTheme
+                                .titleSmall
+                                ?.copyWith(fontWeight: FontWeight.w700),
+                          ),
+                        ),
+                        StatusBadge(
+                          label: o.status,
+                          tone: o.status == 'TICKETS_ISSUED'
+                              ? StatusTone.success
+                              : StatusTone.warning,
+                        ),
+                      ],
                     ),
-                    const SizedBox(height: 4),
+                    const SizedBox(height: AppSpacing.xxs),
                     Text(
-                      'Order Status: ${o.status} • Payment Status: ${o.paymentStatus}'
-                      '${o.utrReference != null ? ' • UTR: ${o.utrReference}' : ''}',
+                      'Payment Status: ${o.paymentStatus}'
+                      '${o.utrReference != null ? ' • Ref: ${o.utrReference}' : ''}',
+                      style: Theme.of(context).textTheme.bodySmall,
                     ),
-                    if (o.sellerCode != null)
-                      Text(
-                        'Attributed Seller: ${o.sellerDisplayName ?? ''} (${o.sellerCode})',
+                    if (o.rejectionReason != null) ...[
+                      const SizedBox(height: AppSpacing.xs),
+                      NoticeBanner(
+                        tone: StatusTone.error,
+                        message: 'Payment Note: ${o.rejectionReason}',
                       ),
-                    if (o.rejectionReason != null)
-                      Text(
-                        'Payment Note: ${o.rejectionReason}',
-                        style: TextStyle(color: Colors.red.shade800),
-                      ),
+                    ],
                     if (o.tickets.isNotEmpty) ...[
-                      const SizedBox(height: 6),
+                      const SizedBox(height: AppSpacing.xs),
                       Text(
                         'Issued Tickets: ${o.tickets.map((t) => t.ticketNumber).join(', ')}',
                         style: TextStyle(
-                          color: Colors.green.shade800,
-                          fontWeight: FontWeight.bold,
+                          color: semantic.success,
+                          fontWeight: FontWeight.w700,
                         ),
+                      ),
+                      const SizedBox(height: AppSpacing.xs),
+                      Row(
+                        children: [
+                          Text(
+                            'Email Delivery: ',
+                            style: Theme.of(context).textTheme.bodySmall,
+                          ),
+                          StatusBadge(
+                            label: o.deliveryStatus ?? 'QUEUED',
+                            tone: switch (o.deliveryStatus) {
+                              'SENT' || 'SIMULATED' => StatusTone.success,
+                              'FAILED' => StatusTone.error,
+                              'RETRY' => StatusTone.warning,
+                              _ => StatusTone.accent,
+                            },
+                          ),
+                        ],
                       ),
                     ],
                   ],
                 ),
               ),
             ),
-          )
-          .toList(),
+          ),
+        ),
+      ],
     );
   }
 
@@ -424,87 +592,70 @@ class _CustomerDashboardScreenState
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'Official SSFI Ticket Verification',
-                  style: Theme.of(context)
-                      .textTheme
-                      .titleMedium
-                      ?.copyWith(fontWeight: FontWeight.bold),
+        const SectionHeader(
+          title: 'Official SSFI Ticket Verification',
+          subtitle: 'Verify any SSFI-XXXXXX ticket number against live records',
+        ),
+        const SizedBox(height: AppSpacing.sm),
+        SearchAndFilterBar(
+          controller: _ticketVerifyCtrl,
+          fieldKey: const Key('customer_ticket_verify_field'),
+          buttonKey: const Key('customer_ticket_verify_button'),
+          labelText: 'Ticket Number (e.g. SSFI-000101)',
+          actionLabel: 'Verify',
+          isLoading: custState.isVerifyingTicket,
+          errorText: custState.verificationError?.message,
+          onSubmit: custCtrl.verifyTicket,
+        ),
+        if (res != null) ...[
+          const SizedBox(height: AppSpacing.md),
+          Builder(
+            builder: (context) {
+              final semantic = AppSemanticColors.of(context);
+              final (Color bg, Color fg) = res.isValid
+                  ? (semantic.successContainer, semantic.onSuccessContainer)
+                  : (res.isVoid
+                      ? (semantic.errorContainer, semantic.onErrorContainer)
+                      : (
+                          semantic.warningContainer,
+                          semantic.onWarningContainer,
+                        ));
+              return Container(
+                decoration: BoxDecoration(
+                  color: bg,
+                  borderRadius: BorderRadius.circular(AppRadii.lg),
                 ),
-                const SizedBox(height: 8),
-                Row(
+                padding: const EdgeInsets.all(AppSpacing.md),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Expanded(
-                      child: TextField(
-                        key: const Key('customer_ticket_verify_field'),
-                        controller: _ticketVerifyCtrl,
-                        decoration: const InputDecoration(
-                          labelText: 'Ticket Number (e.g. SSFI-000101)',
-                          border: OutlineInputBorder(),
-                          isDense: true,
-                        ),
-                        onSubmitted: custCtrl.verifyTicket,
-                      ),
+                    Text(
+                      res.isValid
+                          ? 'Official Registered Ticket (${res.ticketNumber})'
+                          : (res.isVoid
+                              ? 'Ticket Entry Voided (${res.ticketNumber})'
+                              : 'Ticket Record Pending or Not Found (${res.queriedTicketNumber})'),
+                      style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                            color: fg,
+                            fontWeight: FontWeight.w700,
+                          ),
                     ),
-                    const SizedBox(width: 8),
-                    FilledButton(
-                      key: const Key('customer_ticket_verify_button'),
-                      onPressed: custState.isVerifyingTicket
-                          ? null
-                          : () => custCtrl.verifyTicket(
-                                _ticketVerifyCtrl.text,
-                              ),
-                      child: const Text('Verify'),
+                    const SizedBox(height: AppSpacing.xxs),
+                    Text(
+                      res.isValid
+                          ? 'Status: Valid & Eligible for Draw • Campaign: ${res.campaignName ?? 'SSFI Fundraising Lucky Draw'}'
+                          : (res.isVoid
+                              ? 'Status: VOID${res.voidReason != null ? ' • Reason: ${res.voidReason}' : ''}'
+                              : 'No active issued ticket matches this number.'),
+                      style: Theme.of(context)
+                          .textTheme
+                          .bodyMedium
+                          ?.copyWith(color: fg),
                     ),
                   ],
                 ),
-                if (custState.verificationError != null) ...[
-                  const SizedBox(height: 8),
-                  Text(
-                    custState.verificationError!.message,
-                    style: TextStyle(color: Colors.red.shade900),
-                  ),
-                ],
-              ],
-            ),
-          ),
-        ),
-        if (res != null) ...[
-          const SizedBox(height: 12),
-          Card(
-            color: res.isValid
-                ? Colors.green.shade50
-                : (res.isVoid ? Colors.red.shade50 : Colors.amber.shade50),
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    res.isValid
-                        ? 'Official Registered Ticket (${res.ticketNumber})'
-                        : (res.isVoid
-                            ? 'Ticket Entry Voided (${res.ticketNumber})'
-                            : 'Ticket Record Pending or Not Found (${res.queriedTicketNumber})'),
-                    style: const TextStyle(fontWeight: FontWeight.bold),
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    res.isValid
-                        ? 'Status: Valid & Eligible for Draw • Campaign: ${res.campaignName ?? 'SSFI Fundraising Lucky Draw'}'
-                        : (res.isVoid
-                            ? 'Status: VOID${res.voidReason != null ? ' • Reason: ${res.voidReason}' : ''}'
-                            : 'No active issued ticket matches this number.'),
-                  ),
-                ],
-              ),
-            ),
+              );
+            },
           ),
         ],
       ],

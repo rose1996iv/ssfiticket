@@ -257,7 +257,7 @@ void main() {
         () => repo.uploadOrderScreenshot(
           orderId: 'ord-1',
           bytes: pngBytes,
-          fileName: 'proof.png',
+          fileName: 'payment-proof.png',
           mimeType: 'image/png',
         ),
       ).thenAnswer(
@@ -300,6 +300,145 @@ void main() {
       expect(
         container.read(sellerOperationsControllerProvider).lastSuccessNotice,
         contains('uploaded securely'),
+      );
+    });
+
+    test('validates JPEG/PNG/WebP magic bytes, fixes Android picker extension mismatch, and rejects invalid content', () {
+      final jpegBytes = Uint8List.fromList([0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10]);
+      final pngBytes = Uint8List.fromList([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
+      final webpBytes = Uint8List.fromList([
+        0x52, 0x49, 0x46, 0x46, 0x24, 0x00, 0x00, 0x00,
+        0x57, 0x45, 0x42, 0x50,
+      ]);
+      final invalidHtmlBytes = Uint8List.fromList('<svg><script/></svg>'.codeUnits);
+
+      // Android picker may return JPEG bytes with a .png filename -> normalized to .jpg + image/jpeg
+      final normalizedJpeg = validateAndNormalizeScreenshot(jpegBytes);
+      expect(normalizedJpeg.mimeType, 'image/jpeg');
+      expect(normalizedJpeg.fileName, 'payment-proof.jpg');
+
+      final normalizedPng = validateAndNormalizeScreenshot(pngBytes);
+      expect(normalizedPng.mimeType, 'image/png');
+      expect(normalizedPng.fileName, 'payment-proof.png');
+
+      final normalizedWebp = validateAndNormalizeScreenshot(webpBytes);
+      expect(normalizedWebp.mimeType, 'image/webp');
+      expect(normalizedWebp.fileName, 'payment-proof.webp');
+
+      expect(
+        () => validateAndNormalizeScreenshot(invalidHtmlBytes),
+        throwsA(isA<ValidationFailure>()),
+      );
+      expect(
+        () => validateAndNormalizeScreenshot(Uint8List(0)),
+        throwsA(isA<ValidationFailure>()),
+      );
+    });
+
+    test('screenshot-only submitPaymentProof omits UTR, rejects missing screenshot, enforces seller ownership, and never marks VERIFIED or issues tickets', () async {
+      final repo = _MockSellerOpsRepo();
+      final picker = _MockScreenshotPicker();
+      final jpegBytes = Uint8List.fromList([0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10]);
+
+      when(() => picker.pickScreenshot()).thenAnswer(
+        (_) async => SelectedScreenshotFile(
+          bytes: jpegBytes,
+          fileName: 'payment-proof.jpg',
+          mimeType: 'image/jpeg',
+        ),
+      );
+      when(
+        () => repo.uploadOrderScreenshot(
+          orderId: 'ord-no-utr',
+          bytes: jpegBytes,
+          fileName: 'payment-proof.jpg',
+          mimeType: 'image/jpeg',
+        ),
+      ).thenAnswer(
+        (_) async => SellerScreenshotUploadResult(
+          replaced: false,
+          contentType: 'image/jpeg',
+          fileSizeBytes: jpegBytes.length,
+          uploadedAt: '2026-11-21T13:00:00Z',
+          order: _sampleOrder(id: 'ord-no-utr'),
+        ),
+      );
+      when(
+        () => repo.submitManualUpi(
+          orderId: 'ord-no-utr',
+          utr: '',
+          payerName: 'Ramesh Kumar',
+          paymentNote: 'Paid via GPay at 5 PM',
+        ),
+      ).thenAnswer(
+        (_) async => _sampleOrder(
+          id: 'ord-no-utr',
+          status: 'PAYMENT_SUBMITTED',
+          paymentStatus: 'SUBMITTED',
+          utr: null,
+        ),
+      );
+      when(
+        () => repo.uploadOrderScreenshot(
+          orderId: 'other-seller-order',
+          bytes: jpegBytes,
+          fileName: 'payment-proof.jpg',
+          mimeType: 'image/jpeg',
+        ),
+      ).thenThrow(
+        const ForbiddenFailure(
+          'This order does not belong to your seller account.',
+        ),
+      );
+
+      final container = ProviderContainer(
+        overrides: [
+          sellerOperationsRepositoryProvider.overrideWithValue(repo),
+          paymentScreenshotPickerProvider.overrideWithValue(picker),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      final ctrl = container.read(sellerOperationsControllerProvider.notifier);
+
+      // 1. Missing screenshot is rejected before calling backend
+      final missingShot = await ctrl.submitPaymentProof(
+        orderId: 'ord-no-utr',
+        payerName: 'Ramesh Kumar',
+      );
+      expect(missingShot, isNull);
+      expect(
+        container.read(sellerOperationsControllerProvider).upiSubmissionError,
+        isA<ValidationFailure>(),
+      );
+
+      // 2. Stage screenshot preview and submit without UTR
+      final staged = await ctrl.pickScreenshotForPreview();
+      expect(staged?.mimeType, 'image/jpeg');
+      expect(staged?.fileName, 'payment-proof.jpg');
+
+      final submitted = await ctrl.submitPaymentProof(
+        orderId: 'ord-no-utr',
+        payerName: 'Ramesh Kumar',
+        paymentNote: 'Paid via GPay at 5 PM',
+      );
+      expect(submitted, isNotNull);
+      expect(submitted!.status, 'PAYMENT_SUBMITTED');
+      expect(submitted.payment.status, 'SUBMITTED');
+      expect(submitted.payment.status, isNot('VERIFIED'));
+      expect(submitted.tickets, isEmpty);
+
+      // 3. Cross-seller ownership denial surfaces ForbiddenFailure
+      final denied = await ctrl.uploadScreenshotBytes(
+        orderId: 'other-seller-order',
+        bytes: jpegBytes,
+        fileName: 'payment-proof.jpg',
+        mimeType: 'image/jpeg',
+      );
+      expect(denied, isNull);
+      expect(
+        container.read(sellerOperationsControllerProvider).screenshotUploadError,
+        isA<ForbiddenFailure>(),
       );
     });
   });

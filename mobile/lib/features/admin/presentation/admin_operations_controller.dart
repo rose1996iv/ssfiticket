@@ -13,7 +13,7 @@ final adminOperationsRepositoryProvider =
   return AdminOperationsRepositoryImpl(AdminOperationsRemoteDataSource(dio));
 });
 
-enum AdminWorkspaceTab { overview, pendingPayments, directoryLookup }
+enum AdminWorkspaceTab { overview, pendingPayments, directoryLookup, deliveries }
 
 class AdminOperationsState {
   const AdminOperationsState({
@@ -34,6 +34,16 @@ class AdminOperationsState {
     this.lookupType = 'ALL',
     this.lookupResults = const AdminLookupResults(),
     this.lookupError,
+    this.isLoadingDeliveries = false,
+    this.deliveriesData = const AdminDeliveriesData(),
+    this.deliveryStatusFilter = 'ALL',
+    this.deliveriesError,
+    this.retryingDeliveryId,
+    this.isLoadingScreenshotPreview = false,
+    this.screenshotPreview,
+    this.screenshotPreviewError,
+    this.isSendingDeliveryAction = false,
+    this.preparedWhatsApp,
   });
 
   final AdminWorkspaceTab activeTab;
@@ -56,6 +66,18 @@ class AdminOperationsState {
   final String lookupType;
   final AdminLookupResults lookupResults;
   final AppFailure? lookupError;
+
+  final bool isLoadingDeliveries;
+  final AdminDeliveriesData deliveriesData;
+  final String deliveryStatusFilter;
+  final AppFailure? deliveriesError;
+  final String? retryingDeliveryId;
+
+  final bool isLoadingScreenshotPreview;
+  final AdminPaymentScreenshotPreview? screenshotPreview;
+  final AppFailure? screenshotPreviewError;
+  final bool isSendingDeliveryAction;
+  final AdminOrderWhatsAppDelivery? preparedWhatsApp;
 
   AdminOperationsState copyWith({
     AdminWorkspaceTab? activeTab,
@@ -81,6 +103,21 @@ class AdminOperationsState {
     AdminLookupResults? lookupResults,
     AppFailure? lookupError,
     bool clearLookupError = false,
+    bool? isLoadingDeliveries,
+    AdminDeliveriesData? deliveriesData,
+    String? deliveryStatusFilter,
+    AppFailure? deliveriesError,
+    bool clearDeliveriesError = false,
+    String? retryingDeliveryId,
+    bool clearRetryingDeliveryId = false,
+    bool? isLoadingScreenshotPreview,
+    AdminPaymentScreenshotPreview? screenshotPreview,
+    bool clearScreenshotPreview = false,
+    AppFailure? screenshotPreviewError,
+    bool clearScreenshotPreviewError = false,
+    bool? isSendingDeliveryAction,
+    AdminOrderWhatsAppDelivery? preparedWhatsApp,
+    bool clearPreparedWhatsApp = false,
   }) {
     return AdminOperationsState(
       activeTab: activeTab ?? this.activeTab,
@@ -106,6 +143,28 @@ class AdminOperationsState {
       lookupType: lookupType ?? this.lookupType,
       lookupResults: lookupResults ?? this.lookupResults,
       lookupError: clearLookupError ? null : (lookupError ?? this.lookupError),
+      isLoadingDeliveries: isLoadingDeliveries ?? this.isLoadingDeliveries,
+      deliveriesData: deliveriesData ?? this.deliveriesData,
+      deliveryStatusFilter: deliveryStatusFilter ?? this.deliveryStatusFilter,
+      deliveriesError: clearDeliveriesError
+          ? null
+          : (deliveriesError ?? this.deliveriesError),
+      retryingDeliveryId: clearRetryingDeliveryId
+          ? null
+          : (retryingDeliveryId ?? this.retryingDeliveryId),
+      isLoadingScreenshotPreview:
+          isLoadingScreenshotPreview ?? this.isLoadingScreenshotPreview,
+      screenshotPreview: clearScreenshotPreview
+          ? null
+          : (screenshotPreview ?? this.screenshotPreview),
+      screenshotPreviewError: clearScreenshotPreviewError
+          ? null
+          : (screenshotPreviewError ?? this.screenshotPreviewError),
+      isSendingDeliveryAction:
+          isSendingDeliveryAction ?? this.isSendingDeliveryAction,
+      preparedWhatsApp: clearPreparedWhatsApp
+          ? null
+          : (preparedWhatsApp ?? this.preparedWhatsApp),
     );
   }
 }
@@ -134,6 +193,9 @@ class AdminOperationsController extends Notifier<AdminOperationsState> {
     state = state.copyWith(
       selectedPayment: item,
       clearSelectedPayment: item == null,
+      clearScreenshotPreview: true,
+      clearScreenshotPreviewError: true,
+      clearPreparedWhatsApp: true,
       clearDecisionError: true,
       clearLastDecisionNotice: true,
     );
@@ -336,6 +398,164 @@ class AdminOperationsController extends Notifier<AdminOperationsState> {
         isSearchingDirectory: false,
         lookupError: const UnknownFailure(),
       );
+    }
+  }
+
+  Future<void> loadDeliveries({String? status}) async {
+    final repo = ref.read(adminOperationsRepositoryProvider);
+    final nextStatus = status ?? state.deliveryStatusFilter;
+    state = state.copyWith(
+      isLoadingDeliveries: true,
+      deliveryStatusFilter: nextStatus,
+      clearDeliveriesError: true,
+    );
+    try {
+      final data = await repo.fetchDeliveries(status: nextStatus);
+      state = state.copyWith(
+        isLoadingDeliveries: false,
+        deliveriesData: data,
+      );
+    } on AppFailure catch (e) {
+      state = state.copyWith(
+        isLoadingDeliveries: false,
+        deliveriesError: e,
+      );
+    } catch (_) {
+      state = state.copyWith(
+        isLoadingDeliveries: false,
+        deliveriesError: const UnknownFailure(),
+      );
+    }
+  }
+
+  Future<AdminDeliveryRetryResult?> retryDelivery(String deliveryId) async {
+    if (state.retryingDeliveryId != null) return null;
+    final repo = ref.read(adminOperationsRepositoryProvider);
+    state = state.copyWith(
+      retryingDeliveryId: deliveryId,
+      clearDeliveriesError: true,
+      clearLastDecisionNotice: true,
+    );
+    try {
+      final result = await repo.retryDelivery(deliveryId);
+      final refreshed = await repo.fetchDeliveries(
+        status: state.deliveryStatusFilter,
+      );
+      state = state.copyWith(
+        clearRetryingDeliveryId: true,
+        deliveriesData: refreshed,
+        lastDecisionNotice:
+            'Delivery job re-queued safely (status: ${result.status}).',
+      );
+      return result;
+    } on AppFailure catch (e) {
+      state = state.copyWith(
+        clearRetryingDeliveryId: true,
+        deliveriesError: e,
+      );
+      return null;
+    } catch (_) {
+      state = state.copyWith(
+        clearRetryingDeliveryId: true,
+        deliveriesError: const UnknownFailure(),
+      );
+      return null;
+    }
+  }
+
+  Future<AdminPaymentScreenshotPreview?> loadPaymentScreenshotPreview(
+    String paymentId,
+  ) async {
+    if (state.isLoadingScreenshotPreview) return null;
+    final repo = ref.read(adminOperationsRepositoryProvider);
+    state = state.copyWith(
+      isLoadingScreenshotPreview: true,
+      clearScreenshotPreviewError: true,
+    );
+    try {
+      final preview = await repo.getPaymentScreenshotPreview(paymentId);
+      state = state.copyWith(
+        isLoadingScreenshotPreview: false,
+        screenshotPreview: preview,
+      );
+      return preview;
+    } on AppFailure catch (e) {
+      state = state.copyWith(
+        isLoadingScreenshotPreview: false,
+        screenshotPreviewError: e,
+      );
+      return null;
+    } catch (_) {
+      state = state.copyWith(
+        isLoadingScreenshotPreview: false,
+        screenshotPreviewError: const UnknownFailure(),
+      );
+      return null;
+    }
+  }
+
+  Future<AdminOrderResendEmailResult?> resendOrderTicketEmail(
+    String orderId,
+  ) async {
+    if (state.isSendingDeliveryAction) return null;
+    final repo = ref.read(adminOperationsRepositoryProvider);
+    state = state.copyWith(
+      isSendingDeliveryAction: true,
+      clearDecisionError: true,
+      clearLastDecisionNotice: true,
+    );
+    try {
+      final result = await repo.resendOrderTicketEmail(orderId);
+      state = state.copyWith(
+        isSendingDeliveryAction: false,
+        lastDecisionNotice:
+            'Ticket email resend queued for ${result.orderNumber} (${result.recipientMasked}).',
+      );
+      return result;
+    } on AppFailure catch (e) {
+      state = state.copyWith(
+        isSendingDeliveryAction: false,
+        decisionError: e,
+      );
+      return null;
+    } catch (_) {
+      state = state.copyWith(
+        isSendingDeliveryAction: false,
+        decisionError: const UnknownFailure(),
+      );
+      return null;
+    }
+  }
+
+  Future<AdminOrderWhatsAppDelivery?> prepareOrderWhatsApp(
+    String orderId,
+  ) async {
+    if (state.isSendingDeliveryAction) return null;
+    final repo = ref.read(adminOperationsRepositoryProvider);
+    state = state.copyWith(
+      isSendingDeliveryAction: true,
+      clearDecisionError: true,
+      clearPreparedWhatsApp: true,
+    );
+    try {
+      final wa = await repo.prepareOrderWhatsAppDelivery(orderId);
+      state = state.copyWith(
+        isSendingDeliveryAction: false,
+        preparedWhatsApp: wa,
+      );
+      return wa;
+    } on AppFailure catch (e) {
+      state = state.copyWith(
+        isSendingDeliveryAction: false,
+        decisionError: e,
+      );
+      return null;
+    } catch (_) {
+      state = state.copyWith(
+        isSendingDeliveryAction: false,
+        decisionError: const UnknownFailure(),
+      );
+      return null;
     }
   }
 }

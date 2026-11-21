@@ -149,16 +149,19 @@ class SellerOperationsRemoteDataSource {
 
   Future<SellerOrderItem> submitManualUpi({
     required String orderId,
-    required String utr,
+    String utr = '',
     String payerName = '',
+    String paymentNote = '',
   }) async {
     try {
+      final payload = <String, dynamic>{
+        if (utr.trim().isNotEmpty) 'utr': utr.trim(),
+        if (payerName.trim().isNotEmpty) 'payerName': payerName.trim(),
+        if (paymentNote.trim().isNotEmpty) 'paymentNote': paymentNote.trim(),
+      };
       final response = await _dio.post<dynamic>(
         '/seller/orders/$orderId/payment',
-        data: {
-          'utr': utr.trim(),
-          'payerName': payerName.trim(),
-        },
+        data: payload,
       );
       final body = response.data;
       if (body is! Map<String, dynamic>) {
@@ -203,6 +206,120 @@ class SellerOperationsRemoteDataSource {
         throw const InvalidResponseFailure();
       }
       return SellerScreenshotUploadResult.fromEnvelope(body);
+    } on DioException catch (e) {
+      throw mapDioException(e);
+    } on AppFailure {
+      rethrow;
+    } catch (_) {
+      throw const InvalidResponseFailure();
+    }
+  }
+
+  Future<SellerPaymentSettings> getPaymentSettings() async {
+    try {
+      final response = await _dio.get<dynamic>('/seller/payment-settings');
+      final body = response.data;
+      if (body is! Map<String, dynamic>) {
+        throw const InvalidResponseFailure();
+      }
+      return SellerPaymentSettings.fromEnvelope(body);
+    } on DioException catch (e) {
+      throw mapDioException(e);
+    } on AppFailure {
+      rethrow;
+    } catch (_) {
+      throw const InvalidResponseFailure();
+    }
+  }
+
+  Future<SellerPaymentSettings> patchPaymentSettings({
+    String? upiId,
+    String? accountName,
+    String? paymentInstructions,
+    bool? isQrActive,
+  }) async {
+    try {
+      final response = await _dio.patch<dynamic>(
+        '/seller/payment-settings',
+        data: {
+          if (upiId != null) 'upiId': upiId.trim(),
+          if (accountName != null) 'accountName': accountName.trim(),
+          if (paymentInstructions != null)
+            'paymentInstructions': paymentInstructions.trim(),
+          'isQrActive': ?isQrActive,
+        },
+      );
+      final body = response.data;
+      if (body is! Map<String, dynamic>) {
+        throw const InvalidResponseFailure();
+      }
+      return SellerPaymentSettings.fromEnvelope(body);
+    } on DioException catch (e) {
+      throw mapDioException(e);
+    } on AppFailure {
+      rethrow;
+    } catch (_) {
+      throw const InvalidResponseFailure();
+    }
+  }
+
+  Future<void> uploadPaymentQr({
+    required Uint8List bytes,
+    required String fileName,
+    required String mimeType,
+  }) async {
+    try {
+      final formData = FormData.fromMap({
+        'qr': MultipartFile.fromBytes(
+          bytes,
+          filename: fileName,
+          contentType: DioMediaType.parse(mimeType),
+        ),
+      });
+      await _dio.post<dynamic>(
+        '/seller/payment-settings/qr',
+        data: formData,
+        options: Options(contentType: 'multipart/form-data'),
+      );
+    } on DioException catch (e) {
+      throw mapDioException(e);
+    } on AppFailure {
+      rethrow;
+    } catch (_) {
+      throw const InvalidResponseFailure();
+    }
+  }
+
+  Future<void> removePaymentQr() async {
+    try {
+      await _dio.delete<dynamic>('/seller/payment-settings/qr');
+    } on DioException catch (e) {
+      throw mapDioException(e);
+    } on AppFailure {
+      rethrow;
+    } catch (_) {
+      throw const InvalidResponseFailure();
+    }
+  }
+
+  Future<SellerRecommendationResult> submitOrderRecommendation({
+    required String orderId,
+    required String recommendation,
+    String note = '',
+  }) async {
+    try {
+      final response = await _dio.post<dynamic>(
+        '/seller/orders/$orderId/recommendation',
+        data: {
+          'recommendation': recommendation,
+          if (note.trim().isNotEmpty) 'note': note.trim(),
+        },
+      );
+      final body = response.data;
+      if (body is! Map<String, dynamic>) {
+        throw const InvalidResponseFailure();
+      }
+      return SellerRecommendationResult.fromEnvelope(body);
     } on DioException catch (e) {
       throw mapDioException(e);
     } on AppFailure {

@@ -1,5 +1,5 @@
-import 'dart:typed_data';
-
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:image_picker/image_picker.dart';
 
@@ -7,40 +7,103 @@ import '../../../core/errors/app_failure.dart';
 import '../../auth/presentation/auth_controller.dart';
 import '../data/seller_operations_remote_datasource.dart';
 import '../data/seller_operations_repository_impl.dart';
+import '../domain/screenshot_validator.dart';
 import '../domain/seller_models.dart';
 import '../domain/seller_operations_repository.dart';
 
-const int kMaxPaymentScreenshotBytes = 2 * 1024 * 1024;
+export '../domain/screenshot_validator.dart'
+    show
+        VerifiedImageFormat,
+        inspectImageMagicBytes,
+        isHeicOrHeifBytes,
+        kMaxPaymentScreenshotBytes,
+        validateAndNormalizeScreenshot;
 
 abstract interface class PaymentScreenshotPicker {
   Future<SelectedScreenshotFile?> pickScreenshot();
 }
 
+/// Picks a gallery image safely on Android 12+ (`content://` backed Photo Picker)
+/// without requesting EXIF/MediaStore metadata or relying on raw filesystem paths,
+/// then validates and normalizes strictly from binary magic bytes.
 class ImagePickerPaymentScreenshotPicker implements PaymentScreenshotPicker {
   ImagePickerPaymentScreenshotPicker({ImagePicker? picker})
       : _picker = picker ?? ImagePicker();
 
   final ImagePicker _picker;
 
+  static String _safeExtension(String name) {
+    final dot = name.lastIndexOf('.');
+    if (dot <= 0 || dot >= name.length - 1) return 'none';
+    final ext = name.substring(dot + 1).toLowerCase();
+    return ext.length <= 8 ? ext : 'other';
+  }
+
   @override
   Future<SelectedScreenshotFile?> pickScreenshot() async {
-    final xFile = await _picker.pickImage(
-      source: ImageSource.gallery,
-      maxWidth: 2048,
-      imageQuality: 85,
-    );
+    XFile? xFile;
+    try {
+      xFile = await _picker.pickImage(
+        source: ImageSource.gallery,
+        requestFullMetadata: false,
+      );
+    } on PlatformException catch (e) {
+      debugPrint(
+        '[SSFI][ScreenshotPicker] stage=pick source=gallery errorType=PlatformException code=${e.code}',
+      );
+      if (e.code == 'photo_access_denied') {
+        throw const ValidationFailure(
+          'Gallery access was denied. Allow photo access in Android Settings and try again.',
+        );
+      }
+      if (e.code == 'already_active') {
+        throw const ValidationFailure(
+          'Image picker is already open. Please finish or cancel the current selection.',
+        );
+      }
+      throw const ValidationFailure(
+        'Could not open the image picker. Please try again.',
+      );
+    } catch (e) {
+      debugPrint(
+        '[SSFI][ScreenshotPicker] stage=pick source=gallery errorType=${e.runtimeType}',
+      );
+      throw const ValidationFailure(
+        'Could not open the image picker. Please try again.',
+      );
+    }
+
     if (xFile == null) return null;
-    final bytes = await xFile.readAsBytes();
-    final name = xFile.name.trim().isNotEmpty ? xFile.name.trim() : 'proof.jpg';
-    final lower = name.toLowerCase();
-    final mime = lower.endsWith('.png')
-        ? 'image/png'
-        : (lower.endsWith('.webp') ? 'image/webp' : 'image/jpeg');
-    return SelectedScreenshotFile(
-      bytes: bytes,
-      fileName: name,
-      mimeType: mime,
-    );
+
+    final ext = _safeExtension(xFile.name);
+    final mimeMeta = xFile.mimeType ?? 'unknown';
+
+    Uint8List bytes;
+    try {
+      bytes = await xFile.readAsBytes();
+    } catch (e) {
+      debugPrint(
+        '[SSFI][ScreenshotPicker] stage=read_bytes source=gallery ext=$ext mime=$mimeMeta errorType=${e.runtimeType}',
+      );
+      throw const ValidationFailure(
+        'Unable to read the selected file from device storage. Please choose a JPEG, PNG, or WebP screenshot.',
+      );
+    }
+
+    try {
+      final normalized = validateAndNormalizeScreenshot(bytes);
+      debugPrint(
+        '[SSFI][ScreenshotPicker] stage=validated source=gallery ext=$ext mime=$mimeMeta bytes=${bytes.length} format=${normalized.mimeType}',
+      );
+      return normalized;
+    } on AppFailure {
+      final detected = inspectImageMagicBytes(bytes)?.mimeType ??
+          (isHeicOrHeifBytes(bytes) ? 'image/heic' : 'unknown');
+      debugPrint(
+        '[SSFI][ScreenshotPicker] stage=validate source=gallery ext=$ext mime=$mimeMeta bytes=${bytes.length} detected=$detected',
+      );
+      rethrow;
+    }
   }
 }
 
@@ -54,7 +117,7 @@ final sellerOperationsRepositoryProvider =
   return SellerOperationsRepositoryImpl(SellerOperationsRemoteDataSource(dio));
 });
 
-enum SellerWorkspaceTab { overview, newOrder, myOrders }
+enum SellerWorkspaceTab { overview, newOrder, myOrders, paymentSettings }
 
 class SellerOperationsState {
   const SellerOperationsState({
@@ -71,12 +134,21 @@ class SellerOperationsState {
     this.customerLookupResults = const [],
     this.customerLookupError,
     this.selectedOrder,
+    this.stagedScreenshot,
     this.isSubmittingOrder = false,
     this.orderSubmissionError,
     this.isUploadingScreenshot = false,
     this.screenshotUploadError,
     this.isSubmittingUpi = false,
     this.upiSubmissionError,
+    this.isLoadingPaymentSettings = false,
+    this.isSavingPaymentSettings = false,
+    this.isUploadingPaymentQr = false,
+    this.paymentSettings,
+    this.paymentSettingsError,
+    this.isSubmittingRecommendation = false,
+    this.recommendationError,
+    this.lastRecommendation,
     this.lastSuccessNotice,
   });
 
@@ -96,6 +168,7 @@ class SellerOperationsState {
   final AppFailure? customerLookupError;
 
   final SellerOrderItem? selectedOrder;
+  final SelectedScreenshotFile? stagedScreenshot;
   final bool isSubmittingOrder;
   final AppFailure? orderSubmissionError;
 
@@ -104,6 +177,17 @@ class SellerOperationsState {
 
   final bool isSubmittingUpi;
   final AppFailure? upiSubmissionError;
+
+  final bool isLoadingPaymentSettings;
+  final bool isSavingPaymentSettings;
+  final bool isUploadingPaymentQr;
+  final SellerPaymentSettings? paymentSettings;
+  final AppFailure? paymentSettingsError;
+
+  final bool isSubmittingRecommendation;
+  final AppFailure? recommendationError;
+  final SellerRecommendationResult? lastRecommendation;
+
   final String? lastSuccessNotice;
 
   SellerOperationsState copyWith({
@@ -124,6 +208,8 @@ class SellerOperationsState {
     bool clearCustomerLookupError = false,
     SellerOrderItem? selectedOrder,
     bool clearSelectedOrder = false,
+    SelectedScreenshotFile? stagedScreenshot,
+    bool clearStagedScreenshot = false,
     bool? isSubmittingOrder,
     AppFailure? orderSubmissionError,
     bool clearOrderSubmissionError = false,
@@ -133,6 +219,17 @@ class SellerOperationsState {
     bool? isSubmittingUpi,
     AppFailure? upiSubmissionError,
     bool clearUpiSubmissionError = false,
+    bool? isLoadingPaymentSettings,
+    bool? isSavingPaymentSettings,
+    bool? isUploadingPaymentQr,
+    SellerPaymentSettings? paymentSettings,
+    AppFailure? paymentSettingsError,
+    bool clearPaymentSettingsError = false,
+    bool? isSubmittingRecommendation,
+    AppFailure? recommendationError,
+    bool clearRecommendationError = false,
+    SellerRecommendationResult? lastRecommendation,
+    bool clearLastRecommendation = false,
     String? lastSuccessNotice,
     bool clearLastSuccessNotice = false,
   }) {
@@ -155,6 +252,9 @@ class SellerOperationsState {
           : (customerLookupError ?? this.customerLookupError),
       selectedOrder:
           clearSelectedOrder ? null : (selectedOrder ?? this.selectedOrder),
+      stagedScreenshot: clearStagedScreenshot
+          ? null
+          : (stagedScreenshot ?? this.stagedScreenshot),
       isSubmittingOrder: isSubmittingOrder ?? this.isSubmittingOrder,
       orderSubmissionError: clearOrderSubmissionError
           ? null
@@ -168,6 +268,23 @@ class SellerOperationsState {
       upiSubmissionError: clearUpiSubmissionError
           ? null
           : (upiSubmissionError ?? this.upiSubmissionError),
+      isLoadingPaymentSettings:
+          isLoadingPaymentSettings ?? this.isLoadingPaymentSettings,
+      isSavingPaymentSettings:
+          isSavingPaymentSettings ?? this.isSavingPaymentSettings,
+      isUploadingPaymentQr: isUploadingPaymentQr ?? this.isUploadingPaymentQr,
+      paymentSettings: paymentSettings ?? this.paymentSettings,
+      paymentSettingsError: clearPaymentSettingsError
+          ? null
+          : (paymentSettingsError ?? this.paymentSettingsError),
+      isSubmittingRecommendation:
+          isSubmittingRecommendation ?? this.isSubmittingRecommendation,
+      recommendationError: clearRecommendationError
+          ? null
+          : (recommendationError ?? this.recommendationError),
+      lastRecommendation: clearLastRecommendation
+          ? null
+          : (lastRecommendation ?? this.lastRecommendation),
       lastSuccessNotice: clearLastSuccessNotice
           ? null
           : (lastSuccessNotice ?? this.lastSuccessNotice),
@@ -181,8 +298,6 @@ final sellerOperationsControllerProvider =
 );
 
 class SellerOperationsController extends Notifier<SellerOperationsState> {
-  static const _allowedMimes = {'image/jpeg', 'image/png', 'image/webp'};
-
   @override
   SellerOperationsState build() {
     ref.watch(sellerOperationsRepositoryProvider);
@@ -203,10 +318,57 @@ class SellerOperationsController extends Notifier<SellerOperationsState> {
     state = state.copyWith(
       selectedOrder: order,
       clearSelectedOrder: order == null,
+      clearStagedScreenshot: true,
       clearScreenshotUploadError: true,
       clearUpiSubmissionError: true,
       clearLastSuccessNotice: true,
     );
+  }
+
+  void clearStagedScreenshot() {
+    state = state.copyWith(
+      clearStagedScreenshot: true,
+      clearScreenshotUploadError: true,
+    );
+  }
+
+  Future<SelectedScreenshotFile?> pickScreenshotForPreview() async {
+    if (state.isUploadingScreenshot || state.isSubmittingUpi) return null;
+    state = state.copyWith(
+      clearScreenshotUploadError: true,
+      clearUpiSubmissionError: true,
+    );
+    try {
+      final picker = ref.read(paymentScreenshotPickerProvider);
+      final selected = await picker.pickScreenshot();
+      if (selected == null) return null;
+      final normalized = validateAndNormalizeScreenshot(
+        selected.bytes,
+        claimedMimeType: selected.mimeType,
+      );
+      state = state.copyWith(
+        stagedScreenshot: normalized,
+        clearScreenshotUploadError: true,
+      );
+      return normalized;
+    } on AppFailure catch (e) {
+      state = state.copyWith(
+        clearStagedScreenshot: true,
+        screenshotUploadError: e,
+      );
+      return null;
+    } catch (e) {
+      debugPrint(
+        '[SSFI][ScreenshotPicker] stage=preview_stage errorType=${e.runtimeType}',
+      );
+      state = state.copyWith(
+        clearStagedScreenshot: true,
+        screenshotUploadError: const ValidationFailure(
+          'Unable to process the selected screenshot. Please select a JPEG, PNG, or WebP image (max 2 MB).',
+        ),
+      );
+      return null;
+    }
   }
 
   Future<void> loadDashboard() async {
@@ -367,9 +529,10 @@ class SellerOperationsController extends Notifier<SellerOperationsState> {
       state = state.copyWith(
         isSubmittingOrder: false,
         selectedOrder: created,
+        clearStagedScreenshot: true,
         orders: [created, ...state.orders.where((o) => o.id != created.id)],
         lastSuccessNotice:
-            'Order ${created.orderNumber} created. Upload payment screenshot and submit UTR reference.',
+            'Order ${created.orderNumber} created. Upload a payment screenshot to submit for verification.',
       );
       return created;
     } on AppFailure catch (e) {
@@ -410,20 +573,14 @@ class SellerOperationsController extends Notifier<SellerOperationsState> {
   }) async {
     if (state.isUploadingScreenshot) return null;
 
-    if (!_allowedMimes.contains(mimeType.toLowerCase())) {
-      state = state.copyWith(
-        screenshotUploadError: const ValidationFailure(
-          'Upload a JPEG, PNG, or WebP payment screenshot.',
-        ),
+    final SelectedScreenshotFile normalized;
+    try {
+      normalized = validateAndNormalizeScreenshot(
+        bytes,
+        claimedMimeType: mimeType,
       );
-      return null;
-    }
-    if (bytes.isEmpty || bytes.length > kMaxPaymentScreenshotBytes) {
-      state = state.copyWith(
-        screenshotUploadError: const ValidationFailure(
-          'The payment screenshot must be 2 MB or smaller.',
-        ),
-      );
+    } on AppFailure catch (e) {
+      state = state.copyWith(screenshotUploadError: e);
       return null;
     }
 
@@ -436,9 +593,9 @@ class SellerOperationsController extends Notifier<SellerOperationsState> {
     try {
       final result = await repo.uploadOrderScreenshot(
         orderId: orderId,
-        bytes: bytes,
-        fileName: fileName,
-        mimeType: mimeType,
+        bytes: normalized.bytes,
+        fileName: normalized.fileName,
+        mimeType: normalized.mimeType,
       );
       final updatedOrder = result.order;
       final nextOrders = updatedOrder != null
@@ -449,10 +606,11 @@ class SellerOperationsController extends Notifier<SellerOperationsState> {
       state = state.copyWith(
         isUploadingScreenshot: false,
         selectedOrder: updatedOrder ?? state.selectedOrder,
+        clearStagedScreenshot: true,
         orders: nextOrders,
         lastSuccessNotice: result.replaced
-            ? 'Payment screenshot replaced. You can now submit the UTR reference.'
-            : 'Payment screenshot uploaded securely. You can now submit the UTR reference.',
+            ? 'Payment screenshot replaced securely. You can now submit payment proof.'
+            : 'Payment screenshot uploaded securely. You can now submit payment proof.',
       );
       return result;
     } on AppFailure catch (e) {
@@ -470,10 +628,56 @@ class SellerOperationsController extends Notifier<SellerOperationsState> {
     }
   }
 
+  /// Primary Phase 4G screenshot-only payment proof submission flow.
+  /// Uploads any staged screenshot first, requires a verified screenshot,
+  /// omits UTR, and transitions the order to PAYMENT_SUBMITTED for manual
+  /// admin review (never VERIFIED, never issues tickets).
+  Future<SellerOrderItem?> submitPaymentProof({
+    required String orderId,
+    String payerName = '',
+    String paymentNote = '',
+  }) async {
+    if (state.isSubmittingUpi || state.isUploadingScreenshot) return null;
+
+    final staged = state.stagedScreenshot;
+    final hasUploadedScreenshot =
+        state.selectedOrder?.id == orderId &&
+        state.selectedOrder?.payment.hasScreenshot == true;
+
+    if (staged == null && !hasUploadedScreenshot) {
+      state = state.copyWith(
+        upiSubmissionError: const ValidationFailure(
+          'A payment confirmation screenshot is required before submitting payment proof.',
+        ),
+      );
+      return null;
+    }
+
+    if (staged != null) {
+      final uploaded = await uploadScreenshotBytes(
+        orderId: orderId,
+        bytes: staged.bytes,
+        fileName: staged.fileName,
+        mimeType: staged.mimeType,
+      );
+      if (uploaded == null) {
+        return null;
+      }
+    }
+
+    return submitManualUpi(
+      orderId: orderId,
+      utr: '',
+      payerName: payerName,
+      paymentNote: paymentNote,
+    );
+  }
+
   Future<SellerOrderItem?> submitManualUpi({
     required String orderId,
-    required String utr,
+    String utr = '',
     String payerName = '',
+    String paymentNote = '',
   }) async {
     if (state.isSubmittingUpi) return null;
 
@@ -482,6 +686,16 @@ class SellerOperationsController extends Notifier<SellerOperationsState> {
       state = state.copyWith(
         upiSubmissionError: const ValidationFailure(
           'UTR / Reference must be at least 6 characters when provided.',
+        ),
+      );
+      return null;
+    }
+
+    final cleanNote = paymentNote.trim();
+    if (cleanNote.length > 300) {
+      state = state.copyWith(
+        upiSubmissionError: const ValidationFailure(
+          'Payment note cannot exceed 300 characters.',
         ),
       );
       return null;
@@ -498,6 +712,7 @@ class SellerOperationsController extends Notifier<SellerOperationsState> {
         orderId: orderId,
         utr: cleanUtr,
         payerName: payerName.trim(),
+        paymentNote: cleanNote,
       );
       final nextOrders = state.orders
           .map((o) => o.id == updated.id ? updated : o)
@@ -505,9 +720,10 @@ class SellerOperationsController extends Notifier<SellerOperationsState> {
       state = state.copyWith(
         isSubmittingUpi: false,
         selectedOrder: updated,
+        clearStagedScreenshot: true,
         orders: nextOrders,
         lastSuccessNotice:
-            'Payment reference submitted for ${updated.orderNumber}. Awaiting admin verification.',
+            'Payment proof submitted for ${updated.orderNumber}. Awaiting admin verification.',
       );
       return updated;
     } on AppFailure catch (e) {
@@ -520,6 +736,194 @@ class SellerOperationsController extends Notifier<SellerOperationsState> {
       state = state.copyWith(
         isSubmittingUpi: false,
         upiSubmissionError: const UnknownFailure(),
+      );
+      return null;
+    }
+  }
+
+  Future<SellerPaymentSettings?> loadPaymentSettings() async {
+    final repo = ref.read(sellerOperationsRepositoryProvider);
+    state = state.copyWith(
+      isLoadingPaymentSettings: true,
+      clearPaymentSettingsError: true,
+    );
+    try {
+      final settings = await repo.fetchPaymentSettings();
+      state = state.copyWith(
+        isLoadingPaymentSettings: false,
+        paymentSettings: settings,
+      );
+      return settings;
+    } on AppFailure catch (e) {
+      state = state.copyWith(
+        isLoadingPaymentSettings: false,
+        paymentSettingsError: e,
+      );
+      return null;
+    } catch (_) {
+      state = state.copyWith(
+        isLoadingPaymentSettings: false,
+        paymentSettingsError: const UnknownFailure(),
+      );
+      return null;
+    }
+  }
+
+  Future<SellerPaymentSettings?> savePaymentSettings({
+    String? upiId,
+    String? accountName,
+    String? paymentInstructions,
+    bool? isQrActive,
+  }) async {
+    if (state.isSavingPaymentSettings) return null;
+    final repo = ref.read(sellerOperationsRepositoryProvider);
+    state = state.copyWith(
+      isSavingPaymentSettings: true,
+      clearPaymentSettingsError: true,
+      clearLastSuccessNotice: true,
+    );
+    try {
+      final updated = await repo.updatePaymentSettings(
+        upiId: upiId,
+        accountName: accountName,
+        paymentInstructions: paymentInstructions,
+        isQrActive: isQrActive,
+      );
+      state = state.copyWith(
+        isSavingPaymentSettings: false,
+        paymentSettings: updated,
+        lastSuccessNotice:
+            'Seller payment settings saved. Existing orders preserve their original payment snapshot.',
+      );
+      return updated;
+    } on AppFailure catch (e) {
+      state = state.copyWith(
+        isSavingPaymentSettings: false,
+        paymentSettingsError: e,
+      );
+      return null;
+    } catch (_) {
+      state = state.copyWith(
+        isSavingPaymentSettings: false,
+        paymentSettingsError: const UnknownFailure(),
+      );
+      return null;
+    }
+  }
+
+  Future<SellerPaymentSettings?> pickAndUploadPaymentQr() async {
+    if (state.isUploadingPaymentQr) return null;
+    state = state.copyWith(
+      clearPaymentSettingsError: true,
+      clearLastSuccessNotice: true,
+    );
+    try {
+      final picker = ref.read(paymentScreenshotPickerProvider);
+      final selected = await picker.pickScreenshot();
+      if (selected == null) return null;
+      final normalized = validateAndNormalizeScreenshot(
+        selected.bytes,
+        claimedMimeType: selected.mimeType,
+      );
+
+      final repo = ref.read(sellerOperationsRepositoryProvider);
+      state = state.copyWith(isUploadingPaymentQr: true);
+      await repo.uploadPaymentQr(
+        bytes: normalized.bytes,
+        fileName: normalized.fileName,
+        mimeType: normalized.mimeType,
+      );
+      final refreshed = await repo.fetchPaymentSettings();
+      state = state.copyWith(
+        isUploadingPaymentQr: false,
+        paymentSettings: refreshed,
+        lastSuccessNotice:
+            'Personal UPI QR uploaded to private storage. Activate QR once your UPI ID is set.',
+      );
+      return refreshed;
+    } on AppFailure catch (e) {
+      state = state.copyWith(
+        isUploadingPaymentQr: false,
+        paymentSettingsError: e,
+      );
+      return null;
+    } catch (_) {
+      state = state.copyWith(
+        isUploadingPaymentQr: false,
+        paymentSettingsError: const UnknownFailure(),
+      );
+      return null;
+    }
+  }
+
+  Future<bool> removePaymentQr() async {
+    if (state.isUploadingPaymentQr) return false;
+    final repo = ref.read(sellerOperationsRepositoryProvider);
+    state = state.copyWith(
+      isUploadingPaymentQr: true,
+      clearPaymentSettingsError: true,
+      clearLastSuccessNotice: true,
+    );
+    try {
+      await repo.removePaymentQr();
+      final refreshed = await repo.fetchPaymentSettings();
+      state = state.copyWith(
+        isUploadingPaymentQr: false,
+        paymentSettings: refreshed,
+        lastSuccessNotice:
+            'Personal UPI QR removed and deactivated. Existing orders keep their historical snapshot.',
+      );
+      return true;
+    } on AppFailure catch (e) {
+      state = state.copyWith(
+        isUploadingPaymentQr: false,
+        paymentSettingsError: e,
+      );
+      return false;
+    } catch (_) {
+      state = state.copyWith(
+        isUploadingPaymentQr: false,
+        paymentSettingsError: const UnknownFailure(),
+      );
+      return false;
+    }
+  }
+
+  Future<SellerRecommendationResult?> submitOrderRecommendation({
+    required String orderId,
+    required String recommendation,
+    String note = '',
+  }) async {
+    if (state.isSubmittingRecommendation) return null;
+    final repo = ref.read(sellerOperationsRepositoryProvider);
+    state = state.copyWith(
+      isSubmittingRecommendation: true,
+      clearRecommendationError: true,
+      clearLastSuccessNotice: true,
+    );
+    try {
+      final result = await repo.submitOrderRecommendation(
+        orderId: orderId,
+        recommendation: recommendation,
+        note: note.trim(),
+      );
+      state = state.copyWith(
+        isSubmittingRecommendation: false,
+        lastRecommendation: result,
+        lastSuccessNotice:
+            'Advisory recommendation (${result.recommendation}) recorded for ${result.orderNumber}. Final payment verification remains with Admin.',
+      );
+      return result;
+    } on AppFailure catch (e) {
+      state = state.copyWith(
+        isSubmittingRecommendation: false,
+        recommendationError: e,
+      );
+      return null;
+    } catch (_) {
+      state = state.copyWith(
+        isSubmittingRecommendation: false,
+        recommendationError: const UnknownFailure(),
       );
       return null;
     }

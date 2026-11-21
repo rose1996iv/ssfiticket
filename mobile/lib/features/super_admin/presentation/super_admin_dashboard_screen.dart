@@ -1,9 +1,13 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../../../app/router/route_paths.dart';
+import '../../../core/design_system/design_system.dart';
+import '../../../core/errors/app_failure.dart';
 import '../../auth/domain/auth_identity.dart';
 import '../../auth/domain/auth_state.dart';
 import '../../auth/presentation/auth_controller.dart';
@@ -21,6 +25,35 @@ class _SuperAdminDashboardScreenState
     extends ConsumerState<SuperAdminDashboardScreen> {
   final _dualAuthNotesCtrl = TextEditingController();
   final _screenshotPaymentIdCtrl = TextEditingController();
+  final _auditSearchCtrl = TextEditingController();
+  String _auditQuery = '';
+
+  static const _destinations = [
+    NavDestinationItem(
+      label: 'Executive Overview',
+      shortLabel: 'Overview',
+      icon: Icons.dashboard_outlined,
+      selectedIcon: Icons.dashboard,
+    ),
+    NavDestinationItem(
+      label: 'Users & Sellers',
+      shortLabel: 'Sellers',
+      icon: Icons.groups_outlined,
+      selectedIcon: Icons.groups,
+    ),
+    NavDestinationItem(
+      label: 'Dual Authorization',
+      shortLabel: 'Dual Auth',
+      icon: Icons.verified_user_outlined,
+      selectedIcon: Icons.verified_user,
+    ),
+    NavDestinationItem(
+      label: 'Audit & Proof',
+      shortLabel: 'Audit',
+      icon: Icons.policy_outlined,
+      selectedIcon: Icons.policy,
+    ),
+  ];
 
   @override
   void initState() {
@@ -38,8 +71,23 @@ class _SuperAdminDashboardScreenState
   void dispose() {
     _dualAuthNotesCtrl.dispose();
     _screenshotPaymentIdCtrl.dispose();
+    _auditSearchCtrl.dispose();
     super.dispose();
   }
+
+  int _tabToIndex(SuperAdminWorkspaceTab tab) => switch (tab) {
+        SuperAdminWorkspaceTab.governance => 0,
+        SuperAdminWorkspaceTab.usersAndSellers => 1,
+        SuperAdminWorkspaceTab.firstPrizeDualAuth => 2,
+        SuperAdminWorkspaceTab.auditAndScreenshots => 3,
+      };
+
+  SuperAdminWorkspaceTab _indexToTab(int index) => switch (index) {
+        1 => SuperAdminWorkspaceTab.usersAndSellers,
+        2 => SuperAdminWorkspaceTab.firstPrizeDualAuth,
+        3 => SuperAdminWorkspaceTab.auditAndScreenshots,
+        _ => SuperAdminWorkspaceTab.governance,
+      };
 
   @override
   Widget build(BuildContext context) {
@@ -49,181 +97,136 @@ class _SuperAdminDashboardScreenState
     final allowedWorkspaces = identity?.allowedWorkspaces ?? const [];
     final saState = ref.watch(superAdminControllerProvider);
     final saCtrl = ref.read(superAdminControllerProvider.notifier);
-
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('SSFI • Super Admin'),
-        actions: [
-          IconButton(
-            tooltip: 'Refresh session and roles',
-            icon: const Icon(Icons.refresh),
-            onPressed: () {
-              ref.read(authControllerProvider.notifier).refreshRoles();
-              saCtrl.loadOverview();
-            },
-          ),
-          IconButton(
-            tooltip: 'Profile',
-            icon: const Icon(Icons.person_outline),
-            onPressed: () => context.push(RoutePaths.profile),
-          ),
-          IconButton(
-            tooltip: 'Sign out',
-            icon: const Icon(Icons.logout),
-            onPressed: () =>
-                ref.read(authControllerProvider.notifier).signOut(),
-          ),
-        ],
-      ),
-      body: SafeArea(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.all(20),
-          child: Center(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 880),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  _buildHeaderCard(context, identity, allowedWorkspaces, saState),
-                  const SizedBox(height: 16),
-                  _buildTabSelector(saState, saCtrl),
-                  const SizedBox(height: 16),
-                  if (saState.actionNotice != null) ...[
-                    Card(
-                      color: Colors.green.shade50,
-                      child: Padding(
-                        padding: const EdgeInsets.all(14),
-                        child: Text(
-                          saState.actionNotice!,
-                          style: TextStyle(
-                            color: Colors.green.shade900,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                  ],
-                  if (saState.actionError != null) ...[
-                    Card(
-                      color: Colors.red.shade50,
-                      child: Padding(
-                        padding: const EdgeInsets.all(14),
-                        child: Text(
-                          saState.actionError!.message,
-                          style: TextStyle(
-                            color: Colors.red.shade900,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                  ],
-                  switch (saState.activeTab) {
-                    SuperAdminWorkspaceTab.governance =>
-                      _buildGovernanceTab(context, saState, saCtrl),
-                    SuperAdminWorkspaceTab.usersAndSellers =>
-                      _buildUsersAndSellersTab(context, saState, saCtrl),
-                    SuperAdminWorkspaceTab.firstPrizeDualAuth =>
-                      _buildFirstPrizeDualAuthTab(
-                        context,
-                        identity,
-                        saState,
-                        saCtrl,
-                      ),
-                    SuperAdminWorkspaceTab.auditAndScreenshots =>
-                      _buildAuditAndScreenshotsTab(context, saState, saCtrl),
-                  },
-                ],
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildHeaderCard(
-    BuildContext context,
-    AuthIdentity? identity,
-    List<AppWorkspace> allowedWorkspaces,
-    SuperAdminState saState,
-  ) {
     final gov = saState.overview?.governance;
 
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(20),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              'Super Admin Workspace',
-              style: Theme.of(context)
-                  .textTheme
-                  .titleLarge
-                  ?.copyWith(fontWeight: FontWeight.bold),
-            ),
-            const SizedBox(height: 6),
-            const Text(
-              'Authoritative SUPER_ADMIN control foundation. Governance, dual-authorization, and seller lifecycle modules will connect in subsequent phases.',
-            ),
-            if (gov != null) ...[
-              const SizedBox(height: 8),
-              Text(
-                'Campaign: ${gov.campaignStatus} • Verified Collection: ₹${gov.verifiedCollectionInr.toStringAsFixed(0)} • '
-                'Tickets Sold: ${gov.soldTicketCount}/${gov.totalTicketLimit} • '
-                'Active Sellers: ${gov.activeSellersCount}/${gov.totalSellersCount}',
-                style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                      fontWeight: FontWeight.w600,
-                    ),
-              ),
-            ],
-            if (identity?.email != null) ...[
-              const SizedBox(height: 12),
-              Text(
-                'Signed in as: ${identity!.email}',
-                style: Theme.of(context).textTheme.bodySmall,
-              ),
-            ],
-            if (allowedWorkspaces.length > 1) ...[
-              const SizedBox(height: 14),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: allowedWorkspaces.map((ws) {
-                  final selected = ws == AppWorkspace.superAdmin;
-                  return ChoiceChip(
-                    label: Text(ws.label),
-                    selected: selected,
-                    onSelected: selected
-                        ? null
-                        : (_) {
-                            final ok = ref
-                                .read(authControllerProvider.notifier)
-                                .switchWorkspace(ws);
-                            if (ok && context.mounted) {
-                              context.go(ws.path);
-                            }
-                          },
-                  );
-                }).toList(),
-              ),
-            ],
-          ],
+    final offlineMsg = saState.overviewError is NetworkFailure
+        ? saState.overviewError!.message
+        : null;
+
+    return AppScaffold(
+      title: 'SSFI • Super Admin',
+      destinations: _destinations,
+      selectedIndex: _tabToIndex(saState.activeTab),
+      onDestinationSelected: (idx) => saCtrl.setTab(_indexToTab(idx)),
+      offlineMessage: offlineMsg,
+      onRetryOffline: saCtrl.loadOverview,
+      onRefresh: () async {
+        await Future.wait([
+          ref.read(authControllerProvider.notifier).refreshRoles(),
+          saCtrl.loadOverview(),
+        ]);
+      },
+      actions: [
+        IconButton(
+          tooltip: 'Refresh session and roles',
+          icon: const Icon(Icons.refresh),
+          onPressed: () {
+            ref.read(authControllerProvider.notifier).refreshRoles();
+            saCtrl.loadOverview();
+          },
         ),
+        IconButton(
+          tooltip: 'Profile',
+          icon: const Icon(Icons.person_outline),
+          onPressed: () => context.push(RoutePaths.profile),
+        ),
+        IconButton(
+          tooltip: 'Sign out',
+          icon: const Icon(Icons.logout),
+          onPressed: () async {
+            final ok = await ConfirmationDialog.show(
+              context,
+              title: 'Sign Out',
+              message: 'End your Super Admin session on this device?',
+              confirmLabel: 'Sign Out',
+              isDestructive: true,
+            );
+            if (ok) {
+              await ref.read(authControllerProvider.notifier).signOut();
+            }
+          },
+        ),
+      ],
+      body: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          WelcomeHeader(
+            workspaceTitle: 'Super Admin Workspace',
+            subtitle:
+                'Executive governance, Policy A four-eyes authorization, seller lifecycle control, and security audit monitoring.',
+            roleLabel: 'SUPER ADMIN',
+            identityEmail: identity?.email,
+            statusBadge: gov != null
+                ? StatusBadge(
+                    label: 'Campaign: ${gov.campaignStatus}',
+                    tone: gov.campaignStatus == 'ACTIVE'
+                        ? StatusTone.success
+                        : StatusTone.warning,
+                  )
+                : null,
+            metaLine: gov != null
+                ? 'Verified Collection: ₹${gov.verifiedCollectionInr.toStringAsFixed(0)} • '
+                    'Tickets Sold: ${gov.soldTicketCount}/${gov.totalTicketLimit} • '
+                    'Active Sellers: ${gov.activeSellersCount}/${gov.totalSellersCount}'
+                : null,
+            currentWorkspace: AppWorkspace.superAdmin,
+            allowedWorkspaces: allowedWorkspaces,
+            onSwitchWorkspace: (ws) {
+              final ok = ref
+                  .read(authControllerProvider.notifier)
+                  .switchWorkspace(ws);
+              if (ok && context.mounted) {
+                context.go(ws.path);
+              }
+            },
+          ),
+          const SizedBox(height: AppSpacing.md),
+          _buildQuickSectionChips(saState, saCtrl),
+          const SizedBox(height: AppSpacing.md),
+          if (saState.actionNotice != null) ...[
+            NoticeBanner(
+              message: saState.actionNotice!,
+              tone: StatusTone.success,
+            ),
+            const SizedBox(height: AppSpacing.sm),
+          ],
+          if (saState.actionError != null) ...[
+            NoticeBanner(
+              message: saState.actionError!.message,
+              tone: StatusTone.error,
+            ),
+            const SizedBox(height: AppSpacing.sm),
+          ],
+          if (saState.isLoadingOverview && saState.overview == null)
+            const LoadingSkeleton(cardCount: 4, height: 92)
+          else
+            switch (saState.activeTab) {
+              SuperAdminWorkspaceTab.governance =>
+                _buildGovernanceTab(context, saState, saCtrl),
+              SuperAdminWorkspaceTab.usersAndSellers =>
+                _buildUsersAndSellersTab(context, saState, saCtrl),
+              SuperAdminWorkspaceTab.firstPrizeDualAuth =>
+                _buildFirstPrizeDualAuthTab(
+                  context,
+                  identity,
+                  saState,
+                  saCtrl,
+                ),
+              SuperAdminWorkspaceTab.auditAndScreenshots =>
+                _buildAuditAndScreenshotsTab(context, saState, saCtrl),
+            },
+        ],
       ),
     );
   }
 
-  Widget _buildTabSelector(
+  Widget _buildQuickSectionChips(
     SuperAdminState saState,
     SuperAdminController saCtrl,
   ) {
     return Wrap(
-      spacing: 8,
-      runSpacing: 8,
+      spacing: AppSpacing.xs,
+      runSpacing: AppSpacing.xs,
       children: [
         ChoiceChip(
           label: const Text('System Governance'),
@@ -232,8 +235,7 @@ class _SuperAdminDashboardScreenState
         ),
         ChoiceChip(
           label: const Text('Users & Seller Lifecycle'),
-          selected:
-              saState.activeTab == SuperAdminWorkspaceTab.usersAndSellers,
+          selected: saState.activeTab == SuperAdminWorkspaceTab.usersAndSellers,
           onSelected: (_) =>
               saCtrl.setTab(SuperAdminWorkspaceTab.usersAndSellers),
         ),
@@ -261,142 +263,257 @@ class _SuperAdminDashboardScreenState
     SuperAdminController saCtrl,
   ) {
     final gov = saState.overview?.governance;
+    final dual = saState.overview?.firstPrizeDualAuth;
+    final recentLogs = saState.overview?.recentAuditLogs ?? const [];
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (saState.overviewError != null)
-          Card(
-            color: Colors.red.shade50,
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    saState.overviewError!.message,
-                    style: TextStyle(color: Colors.red.shade900),
-                  ),
-                  const SizedBox(height: 8),
-                  OutlinedButton.icon(
-                    onPressed: saCtrl.loadOverview,
-                    icon: const Icon(Icons.refresh),
-                    label: const Text('Retry Governance Sync'),
-                  ),
-                ],
-              ),
-            ),
+        if (saState.overviewError != null &&
+            saState.overviewError is! NetworkFailure) ...[
+          ErrorState(
+            title: 'Governance Sync Error',
+            message: saState.overviewError!.message,
+            retryLabel: 'Retry Governance Sync',
+            onRetry: saCtrl.loadOverview,
           ),
-        if (gov != null) ...[
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Administrative & Financial Report Summary',
-                    style: Theme.of(context)
-                        .textTheme
-                        .titleMedium
-                        ?.copyWith(fontWeight: FontWeight.bold),
-                  ),
-                  const SizedBox(height: 8),
-                  Text(
-                    'Verified Collection: ₹${gov.verifiedCollectionInr.toStringAsFixed(0)} '
-                    '(${gov.verifiedPaymentsCount} verified payments) • '
-                    'Pending Payments: ${gov.pendingPaymentsCount}',
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    'Ticket Allocation: ${gov.soldTicketCount} issued / '
-                    '${gov.totalTicketLimit} cap (${gov.remainingTicketCount} remaining)',
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    'Accounts: ${gov.totalUsersCount} profiles • '
-                    '${gov.activeSellersCount} active sellers (${gov.totalSellersCount} total)',
-                  ),
-                ],
-              ),
-            ),
-          ),
-          const SizedBox(height: 12),
+          const SizedBox(height: AppSpacing.md),
         ],
-        Card(
-          child: ListTile(
-            contentPadding: const EdgeInsets.all(16),
-            leading: const CircleAvatar(
-              child: Icon(Icons.verified_user_outlined),
-            ),
-            title: const Text(
-              'RBAC & Governance',
-              style: TextStyle(fontWeight: FontWeight.w600),
-            ),
-            subtitle: const Text(
-              'User & role roster, active profile checks, and system reports',
-            ),
-            trailing: const Icon(Icons.chevron_right),
-            onTap: () => saCtrl.setTab(SuperAdminWorkspaceTab.usersAndSellers),
+        if (gov != null) ...[
+          const SectionHeader(
+            title: 'Executive Fundraising Overview',
+            subtitle: 'Live server-verified figures from Preview backend',
           ),
-        ),
-        const SizedBox(height: 12),
-        Card(
-          child: ListTile(
-            contentPadding: const EdgeInsets.all(16),
-            leading: const CircleAvatar(
-              child: Icon(Icons.emoji_events_outlined),
-            ),
-            title: const Text(
-              'First Prize Dual Authorization',
-              style: TextStyle(fontWeight: FontWeight.w600),
-            ),
-            subtitle: const Text(
-              'Policy A four-eyes initiation & second-administrator approval',
-            ),
-            trailing: const Icon(Icons.chevron_right),
-            onTap: () =>
-                saCtrl.setTab(SuperAdminWorkspaceTab.firstPrizeDualAuth),
+          const SizedBox(height: AppSpacing.sm),
+          ResponsiveDashboardLayout(
+            compactColumns: 2,
+            mediumColumns: 2,
+            expandedColumns: 4,
+            children: [
+              KPIStatCard(
+                title: 'Verified Collection',
+                value: '₹${gov.verifiedCollectionInr.toStringAsFixed(0)}',
+                subtitle: '${gov.verifiedPaymentsCount} verified payments',
+                icon: Icons.account_balance_wallet_outlined,
+                tone: StatusTone.success,
+              ),
+              KPIStatCard(
+                title: 'Tickets Issued',
+                value: '${gov.soldTicketCount} / ${gov.totalTicketLimit}',
+                subtitle: '${gov.remainingTicketCount} remaining',
+                icon: Icons.confirmation_number_outlined,
+                tone: StatusTone.accent,
+              ),
+              KPIStatCard(
+                title: 'Pending Review',
+                value: '${gov.pendingPaymentsCount}',
+                subtitle: 'Awaiting payment verification',
+                icon: Icons.pending_actions_outlined,
+                tone: gov.pendingPaymentsCount > 0
+                    ? StatusTone.warning
+                    : StatusTone.neutral,
+              ),
+              KPIStatCard(
+                title: 'Active Sellers',
+                value: '${gov.activeSellersCount} / ${gov.totalSellersCount}',
+                subtitle: '${gov.totalUsersCount} total profiles',
+                icon: Icons.storefront_outlined,
+                tone: StatusTone.neutral,
+                onTap: () =>
+                    saCtrl.setTab(SuperAdminWorkspaceTab.usersAndSellers),
+              ),
+            ],
           ),
-        ),
-        const SizedBox(height: 12),
-        Card(
-          child: ListTile(
-            contentPadding: const EdgeInsets.all(16),
-            leading: const CircleAvatar(
-              child: Icon(Icons.storefront_outlined),
-            ),
-            title: const Text(
-              'Seller Lifecycle',
-              style: TextStyle(fontWeight: FontWeight.w600),
-            ),
-            subtitle: const Text(
-              'Seller activation, deactivation, and personal payment QR status',
-            ),
-            trailing: const Icon(Icons.chevron_right),
-            onTap: () => saCtrl.setTab(SuperAdminWorkspaceTab.usersAndSellers),
+          const SizedBox(height: AppSpacing.md),
+          ResponsiveDashboardLayout(
+            compactColumns: 1,
+            mediumColumns: 2,
+            expandedColumns: 2,
+            children: [
+              AnalyticsCard(
+                title: 'Campaign Ticket Allocation',
+                subtitle: gov.campaignName,
+                primaryMetric:
+                    '${((gov.totalTicketLimit > 0 ? gov.soldTicketCount / gov.totalTicketLimit : 0) * 100).toStringAsFixed(1)}% Sold',
+                progress: gov.totalTicketLimit > 0
+                    ? gov.soldTicketCount / gov.totalTicketLimit
+                    : 0,
+                progressLabel:
+                    '${gov.soldTicketCount} issued of ${gov.totalTicketLimit} ticket cap (${gov.remainingTicketCount} available)',
+                trailingBadge: StatusBadge(
+                  label: gov.campaignStatus,
+                  tone: gov.campaignStatus == 'ACTIVE'
+                      ? StatusTone.success
+                      : StatusTone.warning,
+                ),
+                footerNote:
+                    'Time-series daily trend analytics require a dedicated backend endpoint.',
+              ),
+              ChartCard(
+                title: 'Payment & Seller Distribution',
+                subtitle: 'Live aggregate verification status',
+                segments: [
+                  ChartSegment(
+                    label: 'Verified Payments',
+                    value: gov.verifiedPaymentsCount,
+                    tone: StatusTone.success,
+                  ),
+                  ChartSegment(
+                    label: 'Pending Payments',
+                    value: gov.pendingPaymentsCount,
+                    tone: StatusTone.warning,
+                  ),
+                  ChartSegment(
+                    label: 'Active Sellers',
+                    value: gov.activeSellersCount,
+                    tone: StatusTone.accent,
+                  ),
+                ],
+              ),
+            ],
           ),
+          const SizedBox(height: AppSpacing.md),
+        ],
+        if (dual != null) ...[
+          Card(
+            child: ListTile(
+              contentPadding: const EdgeInsets.all(AppSpacing.md),
+              leading: CircleAvatar(
+                backgroundColor: AppSemanticColors.of(context).accentContainer,
+                child: Icon(
+                  Icons.shield_outlined,
+                  color: AppSemanticColors.of(context).onAccentContainer,
+                ),
+              ),
+              title: const Text(
+                'First Prize Dual Authorization (Policy A)',
+                style: TextStyle(fontWeight: FontWeight.w700),
+              ),
+              subtitle: Text(
+                '${dual.firstPrizeTitle} • Draw: ${dual.drawStatus} • '
+                'Approval: ${dual.approval?.status ?? 'NOT REQUESTED'}',
+              ),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () =>
+                  saCtrl.setTab(SuperAdminWorkspaceTab.firstPrizeDualAuth),
+            ),
+          ),
+          const SizedBox(height: AppSpacing.md),
+        ],
+        const SectionHeader(
+          title: 'Governance Modules',
+          subtitle: 'Direct access to authoritative Super Admin controls',
         ),
-        const SizedBox(height: 12),
-        Card(
-          child: ListTile(
-            contentPadding: const EdgeInsets.all(16),
-            leading: const CircleAvatar(
-              child: Icon(Icons.mark_email_read_outlined),
+        const SizedBox(height: AppSpacing.sm),
+        ResponsiveDataList(
+          items: [
+            _moduleCard(
+              context,
+              icon: Icons.verified_user_outlined,
+              title: 'RBAC & Governance',
+              subtitle:
+                  'User & role roster, active profile checks, and system reports',
+              onTap: () =>
+                  saCtrl.setTab(SuperAdminWorkspaceTab.usersAndSellers),
             ),
-            title: const Text(
-              'Delivery & Audit Status',
-              style: TextStyle(fontWeight: FontWeight.w600),
+            _moduleCard(
+              context,
+              icon: Icons.emoji_events_outlined,
+              title: 'First Prize Dual Authorization',
+              subtitle:
+                  'Policy A four-eyes initiation & second-administrator approval',
+              onTap: () =>
+                  saCtrl.setTab(SuperAdminWorkspaceTab.firstPrizeDualAuth),
             ),
-            subtitle: const Text(
-              'Centralized security audit trail & SUPER_ADMIN screenshot access',
+            _moduleCard(
+              context,
+              icon: Icons.storefront_outlined,
+              title: 'Seller Lifecycle',
+              subtitle:
+                  'Seller activation, deactivation, and personal payment QR status',
+              onTap: () =>
+                  saCtrl.setTab(SuperAdminWorkspaceTab.usersAndSellers),
             ),
-            trailing: const Icon(Icons.chevron_right),
-            onTap: () =>
+            _moduleCard(
+              context,
+              icon: Icons.mark_email_read_outlined,
+              title: 'Delivery & Audit Status',
+              subtitle:
+                  'Centralized security audit trail & SUPER_ADMIN screenshot access',
+              onTap: () =>
+                  saCtrl.setTab(SuperAdminWorkspaceTab.auditAndScreenshots),
+            ),
+          ],
+        ),
+        const SizedBox(height: AppSpacing.md),
+        RecentActivityCard(
+          title: 'Recent Security & Governance Activity',
+          emptyMessage: 'No recent audit events loaded yet.',
+          trailingAction: TextButton(
+            onPressed: () =>
                 saCtrl.setTab(SuperAdminWorkspaceTab.auditAndScreenshots),
+            child: const Text('View All'),
           ),
+          items: recentLogs.take(4).map((log) {
+            return Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        log.action,
+                        style: Theme.of(context)
+                            .textTheme
+                            .bodyMedium
+                            ?.copyWith(fontWeight: FontWeight.w600),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        '${log.summary} • ${log.createdAt}',
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: AppSpacing.xs),
+                StatusBadge(label: log.actorRole, tone: StatusTone.neutral),
+              ],
+            );
+          }).toList(growable: false),
         ),
       ],
+    );
+  }
+
+  Widget _moduleCard(
+    BuildContext context, {
+    required IconData icon,
+    required String title,
+    required String subtitle,
+    required VoidCallback onTap,
+  }) {
+    final semantic = AppSemanticColors.of(context);
+    return Card(
+      clipBehavior: Clip.antiAlias,
+      child: ListTile(
+        contentPadding: const EdgeInsets.all(AppSpacing.md),
+        leading: Container(
+          width: 40,
+          height: 40,
+          decoration: BoxDecoration(
+            color: semantic.surfaceSubtle,
+            borderRadius: BorderRadius.circular(AppRadii.sm),
+          ),
+          alignment: Alignment.center,
+          child: Icon(icon, color: Theme.of(context).colorScheme.primary),
+        ),
+        title: Text(title, style: const TextStyle(fontWeight: FontWeight.w600)),
+        subtitle: Text(subtitle),
+        trailing: const Icon(Icons.chevron_right),
+        onTap: onTap,
+      ),
     );
   }
 
@@ -411,75 +528,157 @@ class _SuperAdminDashboardScreenState
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Text(
-          'Seller Lifecycle Administration (${sellers.length})',
-          style: Theme.of(context)
-              .textTheme
-              .titleMedium
-              ?.copyWith(fontWeight: FontWeight.bold),
+        SectionHeader(
+          title: 'Seller Lifecycle Administration (${sellers.length})',
+          subtitle: 'Activate or deactivate seller accounts & review UPI QR status',
         ),
-        const SizedBox(height: 8),
+        const SizedBox(height: AppSpacing.sm),
         if (sellers.isEmpty)
-          const Card(
-            child: Padding(
-              padding: EdgeInsets.all(16),
-              child: Text('No seller records loaded yet.'),
-            ),
+          const EmptyState(
+            icon: Icons.storefront_outlined,
+            title: 'No Seller Records',
+            message: 'No seller records loaded yet.',
           )
         else
-          ...sellers.map(
-            (s) => Card(
-              child: ListTile(
-                title: Text(
-                  '${s.displayName} (${s.sellerCode})',
-                  style: const TextStyle(fontWeight: FontWeight.bold),
-                ),
-                subtitle: Text(
-                  'Status: ${s.isActive ? 'ACTIVE' : 'INACTIVE'} • '
-                  'Payment QR: ${s.isQrActive ? 'ACTIVE' : 'INACTIVE'} '
-                  '${s.upiId != null ? '(${s.upiId})' : ''}',
-                ),
-                trailing: OutlinedButton(
-                  key: Key('sa_toggle_seller_${s.id}'),
-                  onPressed: saState.isProcessingAction
-                      ? null
-                      : () => saCtrl.toggleSellerStatus(
-                            sellerId: s.id,
-                            activate: !s.isActive,
+          ResponsiveDataList(
+            items: sellers.map((s) {
+              return Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(AppSpacing.md),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              '${s.displayName} (${s.sellerCode})',
+                              style: Theme.of(context)
+                                  .textTheme
+                                  .titleSmall
+                                  ?.copyWith(fontWeight: FontWeight.w700),
+                            ),
                           ),
-                  child: Text(s.isActive ? 'Deactivate' : 'Reactivate'),
+                          StatusBadge(
+                            label: s.isActive ? 'ACTIVE' : 'INACTIVE',
+                            tone: s.isActive
+                                ? StatusTone.success
+                                : StatusTone.error,
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: AppSpacing.xs),
+                      Text(
+                        'Payment QR: ${s.isQrActive ? 'ACTIVE' : 'INACTIVE'}'
+                        '${s.upiId != null ? ' • ${s.upiId}' : ''}',
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                      const SizedBox(height: AppSpacing.sm),
+                      Align(
+                        alignment: Alignment.centerRight,
+                        child: OutlinedButton(
+                          key: Key('sa_toggle_seller_${s.id}'),
+                          onPressed: saState.isProcessingAction
+                              ? null
+                              : () async {
+                                  final ok = await ConfirmationDialog.show(
+                                    context,
+                                    title: s.isActive
+                                        ? 'Deactivate Seller?'
+                                        : 'Reactivate Seller?',
+                                    message: s.isActive
+                                        ? 'Deactivating ${s.displayName} (${s.sellerCode}) will block new seller operations until reactivated.'
+                                        : 'Reactivate ${s.displayName} (${s.sellerCode}) for authorized seller operations?',
+                                    confirmLabel:
+                                        s.isActive ? 'Deactivate' : 'Reactivate',
+                                    isDestructive: s.isActive,
+                                  );
+                                  if (ok) {
+                                    await saCtrl.toggleSellerStatus(
+                                      sellerId: s.id,
+                                      activate: !s.isActive,
+                                    );
+                                  }
+                                },
+                          child: Text(s.isActive ? 'Deactivate' : 'Reactivate'),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
-              ),
-            ),
+              );
+            }).toList(growable: false),
           ),
-        const SizedBox(height: 16),
-        Text(
-          'User & Role Directory (${users.length})',
-          style: Theme.of(context)
-              .textTheme
-              .titleMedium
-              ?.copyWith(fontWeight: FontWeight.bold),
+        const SizedBox(height: AppSpacing.lg),
+        SectionHeader(
+          title: 'User & Role Directory (${users.length})',
+          subtitle: 'Authoritative profiles and staff RBAC assignments',
         ),
-        const SizedBox(height: 8),
+        const SizedBox(height: AppSpacing.sm),
         if (users.isEmpty)
-          const Card(
-            child: Padding(
-              padding: EdgeInsets.all(16),
-              child: Text('No user profiles loaded yet.'),
-            ),
+          const EmptyState(
+            icon: Icons.people_outline,
+            title: 'No User Profiles',
+            message: 'No user profiles loaded yet.',
           )
         else
-          ...users.map(
-            (u) => Card(
-              child: ListTile(
-                title: Text(u.fullName),
-                subtitle: Text(
-                  '${u.email ?? 'No email'} • '
-                  'Status: ${u.isActive ? 'ACTIVE' : 'INACTIVE'} • '
-                  'Roles: ${u.roles.isEmpty ? 'None' : u.roles.join(', ')}',
+          ResponsiveDataList(
+            items: users.map((u) {
+              return Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(AppSpacing.md),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              u.fullName,
+                              style: Theme.of(context)
+                                  .textTheme
+                                  .titleSmall
+                                  ?.copyWith(fontWeight: FontWeight.w700),
+                            ),
+                          ),
+                          StatusBadge(
+                            label: u.isActive ? 'ACTIVE' : 'INACTIVE',
+                            tone: u.isActive
+                                ? StatusTone.success
+                                : StatusTone.error,
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: AppSpacing.xxs),
+                      Text(
+                        u.email ?? 'No email',
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                      const SizedBox(height: AppSpacing.xs),
+                      Wrap(
+                        spacing: AppSpacing.xs,
+                        runSpacing: AppSpacing.xxs,
+                        children: u.roles.isEmpty
+                            ? const [
+                                StatusBadge(
+                                  label: 'No Staff Role',
+                                  tone: StatusTone.neutral,
+                                ),
+                              ]
+                            : u.roles
+                                .map(
+                                  (r) => StatusBadge(
+                                    label: r,
+                                    tone: StatusTone.accent,
+                                  ),
+                                )
+                                .toList(growable: false),
+                      ),
+                    ],
+                  ),
                 ),
-              ),
-            ),
+              );
+            }).toList(growable: false),
           ),
       ],
     );
@@ -493,48 +692,60 @@ class _SuperAdminDashboardScreenState
   ) {
     final dual = saState.overview?.firstPrizeDualAuth;
     if (dual == null) {
-      return const Card(
-        child: Padding(
-          padding: EdgeInsets.all(20),
-          child: Text('Loading 1st Prize Dual Authorization status...'),
-        ),
-      );
+      return const LoadingSkeleton(cardCount: 1, height: 140);
     }
 
     final approval = dual.approval;
-    final isSelfInitiator =
-        approval != null && identity != null && approval.initiatorId == identity.userId;
+    final isSelfInitiator = approval != null &&
+        identity != null &&
+        approval.initiatorId == identity.userId;
 
     return Card(
       child: Padding(
-        padding: const EdgeInsets.all(20),
+        padding: const EdgeInsets.all(AppSpacing.lg),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Text(
-              'First Prize Dual Authorization (Policy A Four-Eyes Control)',
-              style: Theme.of(context)
-                  .textTheme
-                  .titleMedium
-                  ?.copyWith(fontWeight: FontWeight.bold),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(
+                  child: Text(
+                    'First Prize Dual Authorization (Policy A Four-Eyes Control)',
+                    style: Theme.of(context)
+                        .textTheme
+                        .titleMedium
+                        ?.copyWith(fontWeight: FontWeight.w700),
+                  ),
+                ),
+                StatusBadge(
+                  label: approval?.status ?? 'NOT REQUESTED',
+                  tone: switch (approval?.status) {
+                    'APPROVED' => StatusTone.success,
+                    'PENDING' => StatusTone.warning,
+                    'REJECTED' => StatusTone.error,
+                    _ => StatusTone.neutral,
+                  },
+                ),
+              ],
             ),
-            const SizedBox(height: 8),
+            const SizedBox(height: AppSpacing.sm),
             Text(
               'Prize: ${dual.firstPrizeTitle} • Draw Status: ${dual.drawStatus} • '
               'Eligible Tickets: ${dual.eligibleTicketCount}',
             ),
-            const SizedBox(height: 4),
+            const SizedBox(height: AppSpacing.xxs),
             Text(
               'Locked Snapshot Hash: ${dual.snapshotHash ?? 'Not locked yet'}',
               style: Theme.of(context).textTheme.bodySmall,
             ),
-            const Divider(height: 24),
+            const Divider(),
             if (approval == null) ...[
               const Text(
                 'Current Approval State: NOT REQUESTED',
-                style: TextStyle(fontWeight: FontWeight.bold),
+                style: TextStyle(fontWeight: FontWeight.w700),
               ),
-              const SizedBox(height: 12),
+              const SizedBox(height: AppSpacing.sm),
               FilledButton.icon(
                 key: const Key('sa_initiate_first_prize_button'),
                 onPressed: (!dual.canRequestApproval ||
@@ -553,9 +764,9 @@ class _SuperAdminDashboardScreenState
             ] else ...[
               Text(
                 'Approval Status: ${approval.status}',
-                style: const TextStyle(fontWeight: FontWeight.bold),
+                style: const TextStyle(fontWeight: FontWeight.w700),
               ),
-              const SizedBox(height: 4),
+              const SizedBox(height: AppSpacing.xxs),
               Text(
                 'Initiated by: ${approval.initiatorEmail ?? approval.initiatorId}',
               ),
@@ -565,14 +776,12 @@ class _SuperAdminDashboardScreenState
                   approval.reviewNotes!.isNotEmpty)
                 Text('Review Notes: ${approval.reviewNotes}'),
               if (approval.status == 'PENDING') ...[
-                const SizedBox(height: 12),
+                const SizedBox(height: AppSpacing.md),
                 if (isSelfInitiator)
-                  Text(
-                    'Policy A Four-Eyes Guard: You initiated this request. A separate administrator must approve or reject it.',
-                    style: TextStyle(
-                      color: Colors.amber.shade900,
-                      fontWeight: FontWeight.w600,
-                    ),
+                  const NoticeBanner(
+                    tone: StatusTone.warning,
+                    message:
+                        'Policy A Four-Eyes Guard: You initiated this request. A separate administrator must approve or reject it.',
                   )
                 else ...[
                   TextField(
@@ -580,39 +789,59 @@ class _SuperAdminDashboardScreenState
                     controller: _dualAuthNotesCtrl,
                     decoration: const InputDecoration(
                       labelText: 'Review Notes (optional)',
-                      border: OutlineInputBorder(),
                       isDense: true,
                     ),
                   ),
-                  const SizedBox(height: 10),
-                  Row(
+                  const SizedBox(height: AppSpacing.sm),
+                  ResponsiveDashboardLayout(
+                    compactColumns: 1,
+                    mediumColumns: 2,
+                    expandedColumns: 2,
                     children: [
-                      Expanded(
-                        child: FilledButton(
-                          key: const Key('sa_approve_first_prize_button'),
-                          onPressed: saState.isProcessingAction
-                              ? null
-                              : () => saCtrl.decideFirstPrizeApproval(
+                      FilledButton(
+                        key: const Key('sa_approve_first_prize_button'),
+                        onPressed: saState.isProcessingAction
+                            ? null
+                            : () async {
+                                final ok = await ConfirmationDialog.show(
+                                  context,
+                                  title: 'Approve 1st Prize Draw?',
+                                  message:
+                                      'Confirm second-administrator Policy A approval bound to the locked snapshot hash.',
+                                  confirmLabel: 'Approve',
+                                );
+                                if (ok) {
+                                  await saCtrl.decideFirstPrizeApproval(
                                     approvalId: approval.id,
                                     decision: 'APPROVED',
                                     notes: _dualAuthNotesCtrl.text,
-                                  ),
-                          child: const Text('Approve 1st Prize Draw'),
-                        ),
+                                  );
+                                }
+                              },
+                        child: const Text('Approve 1st Prize Draw'),
                       ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: OutlinedButton(
-                          key: const Key('sa_reject_first_prize_button'),
-                          onPressed: saState.isProcessingAction
-                              ? null
-                              : () => saCtrl.decideFirstPrizeApproval(
+                      OutlinedButton(
+                        key: const Key('sa_reject_first_prize_button'),
+                        onPressed: saState.isProcessingAction
+                            ? null
+                            : () async {
+                                final ok = await ConfirmationDialog.show(
+                                  context,
+                                  title: 'Reject 1st Prize Request?',
+                                  message:
+                                      'Reject this pending First Prize dual-authorization request?',
+                                  confirmLabel: 'Reject',
+                                  isDestructive: true,
+                                );
+                                if (ok) {
+                                  await saCtrl.decideFirstPrizeApproval(
                                     approvalId: approval.id,
                                     decision: 'REJECTED',
                                     notes: _dualAuthNotesCtrl.text,
-                                  ),
-                          child: const Text('Reject Request'),
-                        ),
+                                  );
+                                }
+                              },
+                        child: const Text('Reject Request'),
                       ),
                     ],
                   ),
@@ -630,96 +859,160 @@ class _SuperAdminDashboardScreenState
     SuperAdminState saState,
     SuperAdminController saCtrl,
   ) {
-    final logs = saState.overview?.recentAuditLogs ?? const [];
+    final allLogs = saState.overview?.recentAuditLogs ?? const [];
+    final q = _auditQuery.trim().toLowerCase();
+    final logs = q.isEmpty
+        ? allLogs
+        : allLogs
+            .where(
+              (log) =>
+                  log.action.toLowerCase().contains(q) ||
+                  log.summary.toLowerCase().contains(q) ||
+                  log.actorRole.toLowerCase().contains(q),
+            )
+            .toList(growable: false);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'SUPER_ADMIN Payment Screenshot Signed Access',
-                  style: Theme.of(context)
-                      .textTheme
-                      .titleMedium
-                      ?.copyWith(fontWeight: FontWeight.bold),
-                ),
-                const SizedBox(height: 6),
-                const Text(
-                  'Generates a 60-second signed download link from the private payment-screenshots bucket and records an audit entry.',
-                ),
-                const SizedBox(height: 10),
-                Row(
-                  children: [
-                    Expanded(
-                      child: TextField(
-                        key: const Key('sa_screenshot_payment_id_field'),
-                        controller: _screenshotPaymentIdCtrl,
-                        decoration: const InputDecoration(
-                          labelText: 'Payment UUID',
-                          border: OutlineInputBorder(),
-                          isDense: true,
+        const SectionHeader(
+          title: 'SUPER_ADMIN Payment Screenshot Signed Access',
+          subtitle:
+              'Generates a 60-second signed link from private storage and logs an audit entry.',
+        ),
+        const SizedBox(height: AppSpacing.sm),
+        SearchAndFilterBar(
+          controller: _screenshotPaymentIdCtrl,
+          fieldKey: const Key('sa_screenshot_payment_id_field'),
+          buttonKey: const Key('sa_request_screenshot_button'),
+          labelText: 'Payment UUID',
+          actionLabel: 'Get Signed Link',
+          isLoading: saState.isProcessingAction,
+          onSubmit: saCtrl.requestPaymentScreenshotAccess,
+        ),
+        if (saState.screenshotAccess != null) ...[
+          const SizedBox(height: AppSpacing.sm),
+          Card(
+            key: const Key('sa_screenshot_access_card'),
+            child: Padding(
+              padding: const EdgeInsets.all(AppSpacing.md),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          saState.screenshotAccess!.fileName,
+                          style: const TextStyle(fontWeight: FontWeight.w700),
+                        ),
+                      ),
+                      StatusBadge(
+                        label:
+                            'TTL ${saState.screenshotAccess!.expiresInSeconds}s',
+                        tone: StatusTone.success,
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: AppSpacing.sm),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(AppRadii.sm),
+                    child: Image.network(
+                      saState.screenshotAccess!.url,
+                      height: 180,
+                      fit: BoxFit.contain,
+                      errorBuilder: (_, _, _) => const SizedBox(
+                        height: 64,
+                        child: Center(
+                          child: Icon(Icons.image_outlined, size: 32),
                         ),
                       ),
                     ),
-                    const SizedBox(width: 8),
-                    FilledButton.tonal(
-                      key: const Key('sa_request_screenshot_button'),
-                      onPressed: saState.isProcessingAction
-                          ? null
-                          : () => saCtrl.requestPaymentScreenshotAccess(
-                                _screenshotPaymentIdCtrl.text,
-                              ),
-                      child: const Text('Get Signed Link'),
-                    ),
-                  ],
-                ),
-                if (saState.screenshotAccess != null) ...[
-                  const SizedBox(height: 10),
-                  SelectableText(
-                    'File: ${saState.screenshotAccess!.fileName} '
-                    '(TTL: ${saState.screenshotAccess!.expiresInSeconds}s)\n'
-                    'Signed URL: ${saState.screenshotAccess!.url}',
-                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                  const SizedBox(height: AppSpacing.sm),
+                  Wrap(
+                    spacing: AppSpacing.xs,
+                    runSpacing: AppSpacing.xs,
+                    children: [
+                      FilledButton.tonalIcon(
+                        key: const Key('sa_open_screenshot_download_button'),
+                        onPressed: () async {
+                          final uri =
+                              Uri.tryParse(saState.screenshotAccess!.url);
+                          if (uri != null) {
+                            await launchUrl(
+                              uri,
+                              mode: LaunchMode.externalApplication,
+                            );
+                          }
+                        },
+                        icon: const Icon(Icons.download_outlined, size: 16),
+                        label: const Text('Open / Download'),
+                      ),
+                      OutlinedButton.icon(
+                        key: const Key('sa_copy_screenshot_url_button'),
+                        onPressed: () async {
+                          await Clipboard.setData(
+                            ClipboardData(text: saState.screenshotAccess!.url),
+                          );
+                          if (!context.mounted) return;
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
+                              content:
+                                  Text('Signed download link copied (60s TTL).'),
+                            ),
+                          );
+                        },
+                        icon: const Icon(Icons.copy, size: 16),
+                        label: const Text('Copy Signed Link'),
+                      ),
+                    ],
                   ),
                 ],
-              ],
+              ),
             ),
           ),
+        ],
+        const SizedBox(height: AppSpacing.lg),
+        SectionHeader(
+          title: 'Security & Operational Audit Logs (${logs.length})',
+          subtitle: 'Authoritative server-recorded audit trail',
         ),
-        const SizedBox(height: 16),
-        Text(
-          'Security & Operational Audit Logs (${logs.length})',
-          style: Theme.of(context)
-              .textTheme
-              .titleMedium
-              ?.copyWith(fontWeight: FontWeight.bold),
+        const SizedBox(height: AppSpacing.xs),
+        SearchAndFilterBar(
+          controller: _auditSearchCtrl,
+          fieldKey: const Key('sa_audit_search_field'),
+          buttonKey: const Key('sa_audit_search_button'),
+          labelText: 'Filter audit logs by action, actor role, or summary',
+          actionLabel: 'Filter',
+          isLoading: false,
+          onSubmit: (val) => setState(() => _auditQuery = val),
         ),
-        const SizedBox(height: 8),
+        const SizedBox(height: AppSpacing.sm),
         if (logs.isEmpty)
-          const Card(
-            child: Padding(
-              padding: EdgeInsets.all(16),
-              child: Text('No audit log events loaded yet.'),
-            ),
+          EmptyState(
+            icon: Icons.policy_outlined,
+            title: 'No Audit Logs',
+            message: q.isEmpty
+                ? 'No audit log events loaded yet.'
+                : 'No audit log events match "$q".',
           )
         else
           ...logs.map(
-            (log) => Card(
-              child: ListTile(
-                dense: true,
-                title: Text(
-                  log.action,
-                  style: const TextStyle(fontWeight: FontWeight.bold),
-                ),
-                subtitle: Text('${log.summary}\n${log.createdAt}'),
-                trailing: Chip(
-                  label: Text(log.actorRole),
-                  visualDensity: VisualDensity.compact,
+            (log) => Padding(
+              padding: const EdgeInsets.only(bottom: AppSpacing.xs),
+              child: Card(
+                child: ListTile(
+                  dense: true,
+                  title: Text(
+                    log.action,
+                    style: const TextStyle(fontWeight: FontWeight.w700),
+                  ),
+                  subtitle: Text('${log.summary}\n${log.createdAt}'),
+                  trailing: StatusBadge(
+                    label: log.actorRole,
+                    tone: StatusTone.neutral,
+                  ),
                 ),
               ),
             ),

@@ -30,7 +30,31 @@ abstract interface class SellerOperationsRepository {
 
   Future<SellerOrderItem> submitManualUpi({
     required String orderId,
-    required String utr,
+    String utr = '',
     String payerName = '',
+    String paymentNote = '',
+  });
+
+  Future<SellerPaymentSettings> fetchPaymentSettings();
+
+  Future<SellerPaymentSettings> updatePaymentSettings({
+    String? upiId,
+    String? accountName,
+    String? paymentInstructions,
+    bool? isQrActive,
+  });
+
+  Future<void> uploadPaymentQr({
+    required Uint8List bytes,
+    required String fileName,
+    required String mimeType,
+  });
+
+  Future<void> removePaymentQr();
+
+  Future<SellerRecommendationResult> submitOrderRecommendation({
+    required String orderId,
+    required String recommendation,
+    String note = '',
   });
 }

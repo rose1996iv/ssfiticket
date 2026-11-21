@@ -1004,4 +1004,95 @@ test("Phase 3.3 Finalization: Mobile Screenshot Upload & Security Regression Sui
     );
     assert.equal(sanitizePostgrestSearchTerm("abc*def\\ghi"), "abc def ghi");
   });
+
+  await t.test(
+    "POST /api/mobile/v1/seller/orders/[orderId]/payment accepts omitted UTR with optional payerName and paymentNote, rejects missing screenshot, and never auto-verifies",
+    async () => {
+      let capturedRpcArgs: {
+        utr: string | null;
+        payerName: string | null;
+        paymentNote?: string | null;
+      } | null = null;
+
+      const reqNoUtr = {
+        headers: authHeaders(),
+        json: async () => ({
+          payerName: "Ramesh Kumar",
+          paymentNote: "Paid via GPay screenshot uploaded",
+        }),
+      };
+
+      const res = await handleMobileSellerOrderPaymentSubmitPost(
+        reqNoUtr,
+        ORDER_A_ID,
+        makeOpsDeps({
+          submitSellerManualUpiRpc: async (input) => {
+            capturedRpcArgs = {
+              utr: input.utr,
+              payerName: input.payerName,
+              paymentNote: input.paymentNote,
+            };
+          },
+          getSellerOrderById: async () => ({
+            id: ORDER_A_ID,
+            orderNumber: "ORD-2026-000101",
+            quantity: 2,
+            totalAmountPaise: 20000,
+            status: "PAYMENT_SUBMITTED",
+            createdAt: "2026-11-21T13:00:00.000Z",
+            customer: {
+              fullName: "Ramesh Kumar",
+              phone: "+919876543210",
+              whatsappNumber: "+919876543210",
+              email: "ramesh@example.test",
+            },
+            payment: {
+              id: PAYMENT_A_ID,
+              status: "SUBMITTED",
+              utrReference: null,
+              payerName: "Ramesh Kumar",
+              rejectionReason: null,
+              submittedAt: "2026-11-21T13:05:00.000Z",
+              hasScreenshot: true,
+            },
+            tickets: [],
+            upiInstructions: {
+              payeeName: "Alpha Seller",
+              upiId: "seller007@upi",
+              amountPaise: 20000,
+              currency: "INR",
+              upiUri: "upi://pay?pa=seller007%40upi&am=200.00&cu=INR",
+              paymentInstructions: null,
+              isQrActive: true,
+            },
+          }),
+        })
+      );
+
+      assert.equal(res.status, 200);
+      assert.deepEqual(capturedRpcArgs, {
+        utr: null,
+        payerName: "Ramesh Kumar",
+        paymentNote: "Paid via GPay screenshot uploaded",
+      });
+      const body = (await res.json()) as {
+        data: { order: { status: string; payment: { status: string }; tickets: unknown[] } };
+      };
+      assert.equal(body.data.order.status, "PAYMENT_SUBMITTED");
+      assert.equal(body.data.order.payment.status, "SUBMITTED");
+      assert.equal(body.data.order.tickets.length, 0);
+
+      // Missing screenshot returns 400 BAD_REQUEST
+      const resNoScreenshot = await handleMobileSellerOrderPaymentSubmitPost(
+        reqNoUtr,
+        ORDER_A_ID,
+        makeOpsDeps({
+          submitSellerManualUpiRpc: async () => {
+            throw new Error("SCREENSHOT_REQUIRED");
+          },
+        })
+      );
+      assert.equal(resNoScreenshot.status, 400);
+    }
+  );
 });

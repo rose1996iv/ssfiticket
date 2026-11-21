@@ -2,6 +2,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../core/design_system/design_system.dart';
 import '../../../shared/widgets/ssfi_brand_header.dart';
 import '../domain/auth_state.dart';
 import 'auth_controller.dart';
@@ -60,12 +61,12 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
       body: SafeArea(
         child: Center(
           child: SingleChildScrollView(
-            padding: const EdgeInsets.all(24),
+            padding: const EdgeInsets.all(AppSpacing.xl),
             child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 420),
+              constraints: const BoxConstraints(maxWidth: 440),
               child: Card(
                 child: Padding(
-                  padding: const EdgeInsets.all(24),
+                  padding: const EdgeInsets.all(AppSpacing.xl),
                   child: Form(
                     key: _formKey,
                     child: Column(
@@ -74,29 +75,13 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                         const SsfiBrandHeader(
                           subtitle: 'Sign in with your SSFI account',
                         ),
-                        const SizedBox(height: 24),
+                        const SizedBox(height: AppSpacing.xl),
                         if (bannerText != null && bannerText.isNotEmpty) ...[
-                          Semantics(
-                            liveRegion: true,
-                            child: Container(
-                              padding: const EdgeInsets.all(12),
-                              decoration: BoxDecoration(
-                                color: Theme.of(context)
-                                    .colorScheme
-                                    .errorContainer,
-                                borderRadius: BorderRadius.circular(12),
-                              ),
-                              child: Text(
-                                bannerText,
-                                style: TextStyle(
-                                  color: Theme.of(context)
-                                      .colorScheme
-                                      .onErrorContainer,
-                                ),
-                              ),
-                            ),
+                          NoticeBanner(
+                            message: bannerText,
+                            tone: StatusTone.error,
                           ),
-                          const SizedBox(height: 16),
+                          const SizedBox(height: AppSpacing.md),
                         ],
                         TextFormField(
                           controller: _emailController,
@@ -116,7 +101,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                             return null;
                           },
                         ),
-                        const SizedBox(height: 16),
+                        const SizedBox(height: AppSpacing.md),
                         TextFormField(
                           controller: _passwordController,
                           obscureText: _obscurePassword,
@@ -150,18 +135,11 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                             return null;
                           },
                         ),
-                        const SizedBox(height: 24),
-                        FilledButton(
+                        const SizedBox(height: AppSpacing.xl),
+                        AppPrimaryButton(
+                          label: 'Sign In',
+                          isLoading: _submitting,
                           onPressed: _submitting ? null : _handleSubmit,
-                          child: _submitting
-                              ? const SizedBox(
-                                  width: 20,
-                                  height: 20,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                  ),
-                                )
-                              : const Text('Sign In'),
                         ),
                       ],
                     ),

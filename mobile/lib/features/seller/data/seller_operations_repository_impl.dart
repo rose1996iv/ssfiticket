@@ -58,12 +58,59 @@ class SellerOperationsRepositoryImpl implements SellerOperationsRepository {
   @override
   Future<SellerOrderItem> submitManualUpi({
     required String orderId,
-    required String utr,
+    String utr = '',
     String payerName = '',
+    String paymentNote = '',
   }) =>
       _remote.submitManualUpi(
         orderId: orderId,
         utr: utr,
         payerName: payerName,
+        paymentNote: paymentNote,
+      );
+
+  @override
+  Future<SellerPaymentSettings> fetchPaymentSettings() =>
+      _remote.getPaymentSettings();
+
+  @override
+  Future<SellerPaymentSettings> updatePaymentSettings({
+    String? upiId,
+    String? accountName,
+    String? paymentInstructions,
+    bool? isQrActive,
+  }) =>
+      _remote.patchPaymentSettings(
+        upiId: upiId,
+        accountName: accountName,
+        paymentInstructions: paymentInstructions,
+        isQrActive: isQrActive,
+      );
+
+  @override
+  Future<void> uploadPaymentQr({
+    required Uint8List bytes,
+    required String fileName,
+    required String mimeType,
+  }) =>
+      _remote.uploadPaymentQr(
+        bytes: bytes,
+        fileName: fileName,
+        mimeType: mimeType,
+      );
+
+  @override
+  Future<void> removePaymentQr() => _remote.removePaymentQr();
+
+  @override
+  Future<SellerRecommendationResult> submitOrderRecommendation({
+    required String orderId,
+    required String recommendation,
+    String note = '',
+  }) =>
+      _remote.submitOrderRecommendation(
+        orderId: orderId,
+        recommendation: recommendation,
+        note: note,
       );
 }

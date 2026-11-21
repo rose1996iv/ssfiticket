@@ -37,6 +37,8 @@ class CustomerOrderSummaryItem {
     required this.paymentStatus,
     this.utrReference,
     this.rejectionReason,
+    this.deliveryStatus,
+    this.deliverySentAt,
     required this.tickets,
   });
 
@@ -51,6 +53,8 @@ class CustomerOrderSummaryItem {
   final String paymentStatus;
   final String? utrReference;
   final String? rejectionReason;
+  final String? deliveryStatus;
+  final String? deliverySentAt;
   final List<SellerOrderTicket> tickets;
 
   double get totalAmountInr => totalAmountPaise / 100.0;
@@ -70,6 +74,8 @@ class CustomerOrderSummaryItem {
       paymentStatus: (json['paymentStatus'] as String?) ?? 'PENDING',
       utrReference: json['utrReference'] as String?,
       rejectionReason: json['rejectionReason'] as String?,
+      deliveryStatus: json['deliveryStatus'] as String?,
+      deliverySentAt: json['deliverySentAt'] as String?,
       tickets: rawTickets
           .whereType<Map<String, dynamic>>()
           .map(SellerOrderTicket.fromJson)

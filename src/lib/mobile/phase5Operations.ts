@@ -21,6 +21,7 @@ const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 const UPI_ID_RE = /^[a-zA-Z0-9._-]{2,64}@[a-zA-Z0-9.-]{2,64}$/;
+const SAFE_SCREENSHOT_PATH_RE = /^[0-9a-f-]{36}\.(jpg|jpeg|png|webp)$/i;
 
 export const SELLER_RECOMMENDATION_VALUES = [
   "RECOMMENDED_APPROVAL",
@@ -678,6 +679,9 @@ function defaultPhase5Deps(): Phase5Dependencies {
       if (!payment) throw new Error("PAYMENT_NOT_FOUND");
       if (!screenshot?.storage_path) throw new Error("SCREENSHOT_NOT_FOUND");
       if (bucketInfo?.public === true) throw new Error("STORAGE_NOT_PRIVATE");
+      if (!SAFE_SCREENSHOT_PATH_RE.test(String(screenshot.storage_path))) {
+        throw new Error("INVALID_STORAGE_PATH");
+      }
 
       const ttl = PAYMENT_SCREENSHOT_VIEW_TTL_SECONDS;
       const { data: signed, error: signErr } = await db.storage
@@ -685,7 +689,28 @@ function defaultPhase5Deps(): Phase5Dependencies {
         .createSignedUrl(String(screenshot.storage_path), ttl);
 
       if (signErr || !signed?.signedUrl) {
-        throw new Error("PREVIEW_SIGN_FAILED");
+        const errMsg = String(signErr?.message ?? "").toLowerCase();
+        const isMissing =
+          errMsg.includes("not found") ||
+          errMsg.includes("404") ||
+          errMsg.includes("no such key");
+        await db.from("audit_logs").insert({
+          actor_user_id: actorUserId,
+          action: "PAYMENT_SCREENSHOT_VIEW_FAILED",
+          entity_type: "payment",
+          entity_id: paymentId,
+          metadata: {
+            actor_role: actorRole,
+            order_id: payment.order_id ?? null,
+            failure_category: isMissing
+              ? "STORAGE_OBJECT_MISSING"
+              : "PREVIEW_SIGN_FAILED",
+            source: "mobile_api_v1",
+          },
+        });
+        throw new Error(
+          isMissing ? "STORAGE_OBJECT_MISSING" : "PREVIEW_SIGN_FAILED"
+        );
       }
 
       await db.from("audit_logs").insert({
@@ -1090,7 +1115,7 @@ export async function handleMobileSellerPaymentSettingsPatch(
     return mobileError(
       400,
       "BAD_REQUEST",
-      "Both a valid UPI ID and an uploaded QR image are required before activating your payment QR."
+      "Both a valid UPI ID and an uploaded QR image are required before enabling your payment QR."
     );
   }
 
@@ -1325,7 +1350,7 @@ export async function handleMobileAdminDeliveriesGet(
   const d = { ...defaultPhase5Deps(), ...deps };
   const auth = await authenticateWithRoles(
     request.headers,
-    ["SUPER_ADMIN", "ADMIN"],
+    ["SUPER_ADMIN", "ADMIN", "FUNDRAISING_MANAGER"],
     d
   );
   if (!auth.ok) return auth.response;
@@ -1371,7 +1396,7 @@ export async function handleMobileAdminDeliveryRetryPost(
   const d = { ...defaultPhase5Deps(), ...deps };
   const auth = await authenticateWithRoles(
     request.headers,
-    ["SUPER_ADMIN", "ADMIN"],
+    ["SUPER_ADMIN", "ADMIN", "FUNDRAISING_MANAGER"],
     d
   );
   if (!auth.ok) return auth.response;
@@ -1420,7 +1445,7 @@ export async function handleMobileAdminPaymentScreenshotPreviewGet(
   const d = { ...defaultPhase5Deps(), ...deps };
   const auth = await authenticateWithRoles(
     request.headers,
-    ["SUPER_ADMIN", "ADMIN"],
+    ["SUPER_ADMIN", "ADMIN", "FUNDRAISING_MANAGER"],
     d
   );
   if (!auth.ok) return auth.response;
@@ -1451,11 +1476,25 @@ export async function handleMobileAdminPaymentScreenshotPreviewGet(
     if (code === "PAYMENT_NOT_FOUND" || code === "SCREENSHOT_NOT_FOUND") {
       return mobileError(404, "NOT_FOUND", "Payment screenshot not found.");
     }
+    if (code === "STORAGE_OBJECT_MISSING") {
+      return mobileError(
+        404,
+        "NOT_FOUND",
+        "The payment screenshot file is missing from private storage. Ask the seller or customer to re-upload the payment confirmation screenshot."
+      );
+    }
     if (code === "STORAGE_NOT_PRIVATE") {
       return mobileError(
         503,
         "SERVICE_UNAVAILABLE",
         "Private screenshot storage is unavailable."
+      );
+    }
+    if (code === "INVALID_STORAGE_PATH") {
+      return mobileError(
+        400,
+        "BAD_REQUEST",
+        "Invalid screenshot storage reference."
       );
     }
     return mobileError(
@@ -1474,7 +1513,7 @@ export async function handleMobileAdminOrderResendEmailPost(
   const d = { ...defaultPhase5Deps(), ...deps };
   const auth = await authenticateWithRoles(
     request.headers,
-    ["SUPER_ADMIN", "ADMIN"],
+    ["SUPER_ADMIN", "ADMIN", "FUNDRAISING_MANAGER"],
     d
   );
   if (!auth.ok) return auth.response;

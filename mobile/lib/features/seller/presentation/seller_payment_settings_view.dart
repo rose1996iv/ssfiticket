@@ -133,7 +133,81 @@ class _SellerPaymentSettingsViewState extends State<SellerPaymentSettingsView> {
                   style: Theme.of(context).textTheme.bodySmall,
                 ),
                 const SizedBox(height: AppSpacing.md),
-                if (settings?.hasQrImage == true &&
+                if (opsState.stagedPaymentQr != null) ...[
+                  Container(
+                    key: const Key('seller_settings_staged_qr_box'),
+                    padding: const EdgeInsets.all(AppSpacing.sm),
+                    decoration: BoxDecoration(
+                      color: semantic.surfaceSubtle,
+                      borderRadius: BorderRadius.circular(AppRadii.md),
+                      border: Border.all(color: semantic.borderSubtle),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Center(
+                          child: ClipRRect(
+                            borderRadius: BorderRadius.circular(AppRadii.sm),
+                            child: Image.memory(
+                              opsState.stagedPaymentQr!.bytes,
+                              key: const Key('seller_settings_staged_qr_preview'),
+                              height: 180,
+                              width: 180,
+                              fit: BoxFit.contain,
+                              errorBuilder: (_, _, _) => const SizedBox(
+                                height: 120,
+                                width: 120,
+                                child: Center(
+                                  child: Icon(Icons.qr_code_2_outlined, size: 48),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: AppSpacing.xs),
+                        Text(
+                          'Preview before upload • ${(opsState.stagedPaymentQr!.bytes.length / 1024).toStringAsFixed(0)} KB (${opsState.stagedPaymentQr!.mimeType})',
+                          style: Theme.of(context).textTheme.bodySmall,
+                          textAlign: TextAlign.center,
+                        ),
+                        const SizedBox(height: AppSpacing.sm),
+                        Wrap(
+                          spacing: AppSpacing.xs,
+                          runSpacing: AppSpacing.xs,
+                          alignment: WrapAlignment.center,
+                          children: [
+                            FilledButton.icon(
+                              key: const Key(
+                                'seller_settings_confirm_upload_qr_button',
+                              ),
+                              onPressed: opsState.isUploadingPaymentQr
+                                  ? null
+                                  : opsCtrl.confirmUploadStagedPaymentQr,
+                              icon: const Icon(Icons.cloud_upload_outlined),
+                              label: Text(
+                                opsState.isUploadingPaymentQr
+                                    ? 'Uploading QR...'
+                                    : 'Confirm & Upload QR',
+                              ),
+                            ),
+                            OutlinedButton(
+                              onPressed: opsState.isUploadingPaymentQr
+                                  ? null
+                                  : opsCtrl.pickPaymentQrForPreview,
+                              child: const Text('Choose Different'),
+                            ),
+                            TextButton(
+                              onPressed: opsState.isUploadingPaymentQr
+                                  ? null
+                                  : opsCtrl.clearStagedPaymentQr,
+                              child: const Text('Discard'),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                ] else if (settings?.hasQrImage == true &&
                     settings?.qrPreviewUrl != null)
                   Center(
                     child: Container(
@@ -184,14 +258,14 @@ class _SellerPaymentSettingsViewState extends State<SellerPaymentSettingsView> {
                       key: const Key('seller_settings_upload_qr_button'),
                       onPressed: opsState.isUploadingPaymentQr
                           ? null
-                          : opsCtrl.pickAndUploadPaymentQr,
+                          : opsCtrl.pickPaymentQrForPreview,
                       icon: const Icon(Icons.upload_outlined),
                       label: Text(
                         opsState.isUploadingPaymentQr
                             ? 'Uploading QR...'
                             : (settings?.hasQrImage == true
                                 ? 'Replace UPI QR'
-                                : 'Upload UPI QR'),
+                                : 'Select UPI QR Image'),
                       ),
                     ),
                     if (settings?.hasQrImage == true)

@@ -681,6 +681,25 @@ class _AdminDashboardScreenState extends ConsumerState<AdminDashboardScreen> {
                         style: Theme.of(context).textTheme.labelSmall,
                         textAlign: TextAlign.center,
                       ),
+                      const SizedBox(height: AppSpacing.xxs),
+                      const Center(
+                        child: StatusBadge(
+                          label: 'View Only • SUPER_ADMIN Required to Download',
+                          tone: StatusTone.neutral,
+                        ),
+                      ),
+                      const SizedBox(height: AppSpacing.xxs),
+                      Center(
+                        child: TextButton.icon(
+                          key: const Key('admin_refresh_screenshot_button'),
+                          onPressed: opsState.isLoadingScreenshotPreview
+                              ? null
+                              : () =>
+                                  opsCtrl.loadPaymentScreenshotPreview(item.id),
+                          icon: const Icon(Icons.refresh, size: 16),
+                          label: const Text('Refresh Signed Preview'),
+                        ),
+                      ),
                     ],
                   ),
                 ),
@@ -703,6 +722,17 @@ class _AdminDashboardScreenState extends ConsumerState<AdminDashboardScreen> {
                 NoticeBanner(
                   tone: StatusTone.error,
                   message: opsState.screenshotPreviewError!.message,
+                ),
+                const SizedBox(height: AppSpacing.xxs),
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: TextButton.icon(
+                    onPressed: opsState.isLoadingScreenshotPreview
+                        ? null
+                        : () => opsCtrl.loadPaymentScreenshotPreview(item.id),
+                    icon: const Icon(Icons.refresh, size: 16),
+                    label: const Text('Retry Preview'),
+                  ),
                 ),
               ],
             ],

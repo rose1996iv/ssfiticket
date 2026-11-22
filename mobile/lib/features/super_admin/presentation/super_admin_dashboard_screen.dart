@@ -939,12 +939,21 @@ class _SuperAdminDashboardScreenState
                         onPressed: () async {
                           final uri =
                               Uri.tryParse(saState.screenshotAccess!.url);
-                          if (uri != null) {
-                            await launchUrl(
-                              uri,
-                              mode: LaunchMode.externalApplication,
-                            );
-                          }
+                          if (uri == null) return;
+                          final launched = await launchUrl(
+                            uri,
+                            mode: LaunchMode.externalApplication,
+                          );
+                          if (!context.mounted) return;
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text(
+                                launched
+                                    ? 'Opening secure 60s signed download in browser...'
+                                    : 'Unable to open browser automatically. Tap "Copy Signed Link" instead.',
+                              ),
+                            ),
+                          );
                         },
                         icon: const Icon(Icons.download_outlined, size: 16),
                         label: const Text('Open / Download'),

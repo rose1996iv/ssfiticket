@@ -2138,7 +2138,7 @@ export function createDefaultMobileOperationsDeps(): MobileOperationsDependencie
         db
           .from("orders")
           .select(
-            "id, order_number, quantity, total_amount_paise, status, created_at, sellers:sellers!orders_seller_id_fkey(seller_code, display_name), payments(status, utr_reference, rejection_reason), tickets(ticket_number, status, issued_at)"
+            "id, order_number, quantity, total_amount_paise, status, created_at, snapshot_upi_id, snapshot_account_name, snapshot_seller_display_name, snapshot_payment_instructions, snapshot_qr_storage_path, sellers:sellers!orders_seller_id_fkey(seller_code, display_name), payments(status, utr_reference, rejection_reason), tickets(ticket_number, status, issued_at)"
           )
           .eq("customer_id", customer.id)
           .order("created_at", { ascending: false })
@@ -2176,52 +2176,86 @@ export function createDefaultMobileOperationsDeps(): MobileOperationsDependencie
         }
       }
 
-      const orders = (ordersRes.data ?? []).map((o) => {
-        const row = o as Record<string, unknown>;
-        const oid = String(row.id ?? "");
-        const sell = Array.isArray(row.sellers) ? row.sellers[0] : row.sellers;
-        const pay = Array.isArray(row.payments)
-          ? row.payments[0]
-          : row.payments;
-        const rawTickets = Array.isArray(row.tickets) ? row.tickets : [];
-        const tickets: MobileOrderTicketItem[] = rawTickets.map((t) => {
-          const item = t as Record<string, unknown>;
+      const orders = await Promise.all(
+        (ordersRes.data ?? []).map(async (o) => {
+          const row = o as Record<string, unknown>;
+          const oid = String(row.id ?? "");
+          const orderStatus = String(row.status ?? "PENDING_PAYMENT");
+          const sell = Array.isArray(row.sellers) ? row.sellers[0] : row.sellers;
+          const pay = Array.isArray(row.payments)
+            ? row.payments[0]
+            : row.payments;
+          const rawTickets = Array.isArray(row.tickets) ? row.tickets : [];
+          const tickets: MobileOrderTicketItem[] = rawTickets.map((t) => {
+            const item = t as Record<string, unknown>;
+            return {
+              ticketNumber: String(item.ticket_number ?? ""),
+              status: String(item.status ?? "ISSUED"),
+              issuedAt: item.issued_at ? String(item.issued_at) : null,
+            };
+          });
+          const delivery = deliveryByOrderId.get(oid);
+          const snapQrPath = row.snapshot_qr_storage_path
+            ? String(row.snapshot_qr_storage_path)
+            : null;
+          let qrPreviewUrl: string | null = null;
+          if (orderStatus === "PENDING_PAYMENT" && snapQrPath) {
+            try {
+              const { data: signed } = await db.storage
+                .from("seller-payment-qrs")
+                .createSignedUrl(snapQrPath, 300);
+              qrPreviewUrl = signed?.signedUrl ?? null;
+            } catch {
+              qrPreviewUrl = null;
+            }
+          }
+          const snapUpiId = row.snapshot_upi_id
+            ? String(row.snapshot_upi_id)
+            : null;
           return {
-            ticketNumber: String(item.ticket_number ?? ""),
-            status: String(item.status ?? "ISSUED"),
-            issuedAt: item.issued_at ? String(item.issued_at) : null,
+            id: oid,
+            orderNumber: String(row.order_number ?? ""),
+            quantity: Number(row.quantity ?? 0),
+            totalAmountPaise: Number(row.total_amount_paise ?? 0),
+            status: orderStatus,
+            createdAt: String(row.created_at ?? ""),
+            sellerCode: (sell as Record<string, unknown> | null)?.seller_code
+              ? String((sell as Record<string, unknown>).seller_code)
+              : null,
+            sellerDisplayName: (sell as Record<string, unknown> | null)
+              ?.display_name
+              ? String((sell as Record<string, unknown>).display_name)
+              : null,
+            paymentStatus: (pay as Record<string, unknown> | null)?.status
+              ? String((pay as Record<string, unknown>).status)
+              : "PENDING",
+            utrReference: (pay as Record<string, unknown> | null)?.utr_reference
+              ? String((pay as Record<string, unknown>).utr_reference)
+              : null,
+            rejectionReason: (pay as Record<string, unknown> | null)
+              ?.rejection_reason
+              ? String((pay as Record<string, unknown>).rejection_reason)
+              : null,
+            deliveryStatus: delivery?.status ?? null,
+            deliverySentAt: delivery?.sentAt ?? null,
+            paymentSnapshot: {
+              upiId: snapUpiId,
+              accountName: row.snapshot_account_name
+                ? String(row.snapshot_account_name)
+                : null,
+              sellerDisplayName: row.snapshot_seller_display_name
+                ? String(row.snapshot_seller_display_name)
+                : null,
+              paymentInstructions: row.snapshot_payment_instructions
+                ? String(row.snapshot_payment_instructions)
+                : null,
+              qrPreviewUrl,
+              isQrAvailable: Boolean(qrPreviewUrl && snapUpiId),
+            },
+            tickets,
           };
-        });
-        const delivery = deliveryByOrderId.get(oid);
-        return {
-          id: oid,
-          orderNumber: String(row.order_number ?? ""),
-          quantity: Number(row.quantity ?? 0),
-          totalAmountPaise: Number(row.total_amount_paise ?? 0),
-          status: String(row.status ?? "PENDING_PAYMENT"),
-          createdAt: String(row.created_at ?? ""),
-          sellerCode: (sell as Record<string, unknown> | null)?.seller_code
-            ? String((sell as Record<string, unknown>).seller_code)
-            : null,
-          sellerDisplayName: (sell as Record<string, unknown> | null)
-            ?.display_name
-            ? String((sell as Record<string, unknown>).display_name)
-            : null,
-          paymentStatus: (pay as Record<string, unknown> | null)?.status
-            ? String((pay as Record<string, unknown>).status)
-            : "PENDING",
-          utrReference: (pay as Record<string, unknown> | null)?.utr_reference
-            ? String((pay as Record<string, unknown>).utr_reference)
-            : null,
-          rejectionReason: (pay as Record<string, unknown> | null)
-            ?.rejection_reason
-            ? String((pay as Record<string, unknown>).rejection_reason)
-            : null,
-          deliveryStatus: delivery?.status ?? null,
-          deliverySentAt: delivery?.sentAt ?? null,
-          tickets,
-        };
-      });
+        })
+      );
 
       const allTickets: Array<{
         ticketNumber: string;

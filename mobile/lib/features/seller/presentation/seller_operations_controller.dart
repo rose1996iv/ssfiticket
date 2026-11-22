@@ -144,6 +144,7 @@ class SellerOperationsState {
     this.isLoadingPaymentSettings = false,
     this.isSavingPaymentSettings = false,
     this.isUploadingPaymentQr = false,
+    this.stagedPaymentQr,
     this.paymentSettings,
     this.paymentSettingsError,
     this.isSubmittingRecommendation = false,
@@ -181,6 +182,7 @@ class SellerOperationsState {
   final bool isLoadingPaymentSettings;
   final bool isSavingPaymentSettings;
   final bool isUploadingPaymentQr;
+  final SelectedScreenshotFile? stagedPaymentQr;
   final SellerPaymentSettings? paymentSettings;
   final AppFailure? paymentSettingsError;
 
@@ -222,6 +224,8 @@ class SellerOperationsState {
     bool? isLoadingPaymentSettings,
     bool? isSavingPaymentSettings,
     bool? isUploadingPaymentQr,
+    SelectedScreenshotFile? stagedPaymentQr,
+    bool clearStagedPaymentQr = false,
     SellerPaymentSettings? paymentSettings,
     AppFailure? paymentSettingsError,
     bool clearPaymentSettingsError = false,
@@ -273,6 +277,9 @@ class SellerOperationsState {
       isSavingPaymentSettings:
           isSavingPaymentSettings ?? this.isSavingPaymentSettings,
       isUploadingPaymentQr: isUploadingPaymentQr ?? this.isUploadingPaymentQr,
+      stagedPaymentQr: clearStagedPaymentQr
+          ? null
+          : (stagedPaymentQr ?? this.stagedPaymentQr),
       paymentSettings: paymentSettings ?? this.paymentSettings,
       paymentSettingsError: clearPaymentSettingsError
           ? null
@@ -805,6 +812,88 @@ class SellerOperationsController extends Notifier<SellerOperationsState> {
     } catch (_) {
       state = state.copyWith(
         isSavingPaymentSettings: false,
+        paymentSettingsError: const UnknownFailure(),
+      );
+      return null;
+    }
+  }
+
+  void clearStagedPaymentQr() {
+    state = state.copyWith(
+      clearStagedPaymentQr: true,
+      clearPaymentSettingsError: true,
+    );
+  }
+
+  Future<SelectedScreenshotFile?> pickPaymentQrForPreview() async {
+    if (state.isUploadingPaymentQr) return null;
+    state = state.copyWith(
+      clearPaymentSettingsError: true,
+      clearLastSuccessNotice: true,
+    );
+    try {
+      final picker = ref.read(paymentScreenshotPickerProvider);
+      final selected = await picker.pickScreenshot();
+      if (selected == null) return null;
+      final normalized = validateAndNormalizeScreenshot(
+        selected.bytes,
+        claimedMimeType: selected.mimeType,
+      );
+      state = state.copyWith(
+        stagedPaymentQr: normalized,
+        clearPaymentSettingsError: true,
+      );
+      return normalized;
+    } on AppFailure catch (e) {
+      state = state.copyWith(
+        clearStagedPaymentQr: true,
+        paymentSettingsError: e,
+      );
+      return null;
+    } catch (_) {
+      state = state.copyWith(
+        clearStagedPaymentQr: true,
+        paymentSettingsError: const ValidationFailure(
+          'Unable to process the selected QR image. Choose a JPEG, PNG, or WebP file (max 2 MB).',
+        ),
+      );
+      return null;
+    }
+  }
+
+  Future<SellerPaymentSettings?> confirmUploadStagedPaymentQr() async {
+    final staged = state.stagedPaymentQr;
+    if (staged == null || state.isUploadingPaymentQr) return null;
+    final repo = ref.read(sellerOperationsRepositoryProvider);
+    state = state.copyWith(
+      isUploadingPaymentQr: true,
+      clearPaymentSettingsError: true,
+      clearLastSuccessNotice: true,
+    );
+    try {
+      await repo.uploadPaymentQr(
+        bytes: staged.bytes,
+        fileName: staged.fileName,
+        mimeType: staged.mimeType,
+      );
+      final refreshed = await repo.fetchPaymentSettings();
+      state = state.copyWith(
+        isUploadingPaymentQr: false,
+        clearStagedPaymentQr: true,
+        paymentSettings: refreshed,
+        lastSuccessNotice:
+            'Personal UPI QR uploaded to private storage. Enable QR below once your UPI ID is set.',
+      );
+      return refreshed;
+    } on AppFailure catch (e) {
+      state = state.copyWith(
+        isUploadingPaymentQr: false,
+        paymentSettingsError: e,
+      );
+      return null;
+    } catch (_) {
+      state = state.copyWith(
+        isUploadingPaymentQr: false,
         paymentSettingsError: const UnknownFailure(),
       );
       return null;

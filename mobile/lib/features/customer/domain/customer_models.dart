@@ -24,6 +24,35 @@ class CustomerProfileSummary {
   }
 }
 
+class CustomerOrderPaymentSnapshot {
+  const CustomerOrderPaymentSnapshot({
+    this.upiId,
+    this.accountName,
+    this.sellerDisplayName,
+    this.paymentInstructions,
+    this.qrPreviewUrl,
+    this.isQrAvailable = false,
+  });
+
+  final String? upiId;
+  final String? accountName;
+  final String? sellerDisplayName;
+  final String? paymentInstructions;
+  final String? qrPreviewUrl;
+  final bool isQrAvailable;
+
+  factory CustomerOrderPaymentSnapshot.fromJson(Map<String, dynamic> json) {
+    return CustomerOrderPaymentSnapshot(
+      upiId: json['upiId'] as String?,
+      accountName: json['accountName'] as String?,
+      sellerDisplayName: json['sellerDisplayName'] as String?,
+      paymentInstructions: json['paymentInstructions'] as String?,
+      qrPreviewUrl: json['qrPreviewUrl'] as String?,
+      isQrAvailable: json['isQrAvailable'] == true,
+    );
+  }
+}
+
 class CustomerOrderSummaryItem {
   const CustomerOrderSummaryItem({
     required this.id,
@@ -39,6 +68,7 @@ class CustomerOrderSummaryItem {
     this.rejectionReason,
     this.deliveryStatus,
     this.deliverySentAt,
+    this.paymentSnapshot,
     required this.tickets,
   });
 
@@ -55,6 +85,7 @@ class CustomerOrderSummaryItem {
   final String? rejectionReason;
   final String? deliveryStatus;
   final String? deliverySentAt;
+  final CustomerOrderPaymentSnapshot? paymentSnapshot;
   final List<SellerOrderTicket> tickets;
 
   double get totalAmountInr => totalAmountPaise / 100.0;
@@ -76,6 +107,11 @@ class CustomerOrderSummaryItem {
       rejectionReason: json['rejectionReason'] as String?,
       deliveryStatus: json['deliveryStatus'] as String?,
       deliverySentAt: json['deliverySentAt'] as String?,
+      paymentSnapshot: json['paymentSnapshot'] is Map<String, dynamic>
+          ? CustomerOrderPaymentSnapshot.fromJson(
+              json['paymentSnapshot'] as Map<String, dynamic>,
+            )
+          : null,
       tickets: rawTickets
           .whereType<Map<String, dynamic>>()
           .map(SellerOrderTicket.fromJson)

@@ -213,7 +213,7 @@ test("Phase 5A — Seller Payment Settings & QR Management", async (t) => {
     assert.equal(inactive.status, 403);
   });
 
-  await t.test("validates UPI handle and blocks activating QR without image", async () => {
+  await t.test("validates UPI handle, blocks enabling QR without image (400), and permits enable/disable with valid QR + UPI (200)", async () => {
     const badUpi = await handleMobileSellerPaymentSettingsPatch(
       {
         headers: makeAuthHeaders(),
@@ -223,7 +223,7 @@ test("Phase 5A — Seller Payment Settings & QR Management", async (t) => {
     );
     assert.equal(badUpi.status, 400);
 
-    const noQrActivate = await handleMobileSellerPaymentSettingsPatch(
+    const noQrEnable = await handleMobileSellerPaymentSettingsPatch(
       {
         headers: makeAuthHeaders(),
         json: async () => ({ upiId: "valid@okaxis", isQrActive: true }),
@@ -237,13 +237,31 @@ test("Phase 5A — Seller Payment Settings & QR Management", async (t) => {
           is_qr_active: false,
           qr_storage_path: null,
           qr_content_type: null,
-          upi_id: null,
+          upi_id: "valid@okaxis",
           account_name: null,
           payment_instructions: null,
         }),
       })
     );
-    assert.equal(noQrActivate.status, 400);
+    assert.equal(noQrEnable.status, 400);
+
+    const enableWithQr = await handleMobileSellerPaymentSettingsPatch(
+      {
+        headers: makeAuthHeaders(),
+        json: async () => ({ upiId: "valid@okaxis", isQrActive: true }),
+      },
+      makeDeps("SELLER")
+    );
+    assert.equal(enableWithQr.status, 200);
+
+    const disableQr = await handleMobileSellerPaymentSettingsPatch(
+      {
+        headers: makeAuthHeaders(),
+        json: async () => ({ isQrActive: false }),
+      },
+      makeDeps("SELLER")
+    );
+    assert.equal(disableQr.status, 200);
   });
 
   await t.test("uploads and replaces own QR, rejects spoofed/invalid files, and removes QR safely", async () => {
@@ -448,6 +466,22 @@ test("Priority 1 & 2 — Admin Screenshot Preview vs SUPER_ADMIN-Only Download",
       })
     );
     assert.equal(pubBucket.status, 503);
+
+    const missingObject = await handleMobileAdminPaymentScreenshotPreviewGet(
+      { headers: makeAuthHeaders() },
+      PAYMENT_ID,
+      makeDeps("ADMIN", {
+        getAdminPaymentScreenshotPreview: async () => {
+          throw new Error("STORAGE_OBJECT_MISSING");
+        },
+      })
+    );
+    assert.equal(missingObject.status, 404);
+    const missingBody = (await missingObject.json()) as {
+      error: { code: string; message: string };
+    };
+    assert.equal(missingBody.error.code, "NOT_FOUND");
+    assert.ok(missingBody.error.message.includes("missing from private storage"));
 
     const rateLimited = await handleMobileAdminPaymentScreenshotPreviewGet(
       { headers: makeAuthHeaders() },

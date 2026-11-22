@@ -544,6 +544,154 @@ class _CustomerDashboardScreenState
                         message: 'Payment Note: ${o.rejectionReason}',
                       ),
                     ],
+                    if (o.status == 'PENDING_PAYMENT') ...[
+                      const SizedBox(height: AppSpacing.sm),
+                      if (o.paymentSnapshot?.isQrAvailable == true &&
+                          o.paymentSnapshot?.qrPreviewUrl != null)
+                        Container(
+                          key: Key('customer_seller_qr_card_${o.id}'),
+                          padding: const EdgeInsets.all(AppSpacing.sm),
+                          decoration: BoxDecoration(
+                            color: semantic.surfaceSubtle,
+                            borderRadius: BorderRadius.circular(AppRadii.md),
+                            border: Border.all(color: semantic.borderSubtle),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              Text(
+                                'Assigned Seller UPI Payment (${o.paymentSnapshot!.accountName ?? o.paymentSnapshot!.sellerDisplayName ?? o.sellerDisplayName ?? 'Seller'})',
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              const SizedBox(height: AppSpacing.xs),
+                              Center(
+                                child: InkWell(
+                                  key: Key('customer_enlarge_seller_qr_${o.id}'),
+                                  onTap: () => showDialog<void>(
+                                    context: context,
+                                    builder: (dlgCtx) => AlertDialog(
+                                      key: const Key(
+                                        'customer_seller_qr_enlarged_dialog',
+                                      ),
+                                      title: Text('Pay ${o.orderNumber}'),
+                                      content: SizedBox(
+                                        width: 260,
+                                        child: Column(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            Image.network(
+                                              o.paymentSnapshot!.qrPreviewUrl!,
+                                              height: 240,
+                                              width: 240,
+                                              fit: BoxFit.contain,
+                                              errorBuilder: (_, _, _) =>
+                                                  const Icon(
+                                                Icons.qr_code_2_outlined,
+                                                size: 72,
+                                              ),
+                                            ),
+                                            const SizedBox(height: AppSpacing.xs),
+                                            Text(
+                                              'UPI ID: ${o.paymentSnapshot!.upiId ?? ''}',
+                                              textAlign: TextAlign.center,
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                      actions: [
+                                        FilledButton(
+                                          onPressed: () =>
+                                              Navigator.of(dlgCtx).pop(),
+                                          child: const Text('Close'),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  child: Container(
+                                    padding: const EdgeInsets.all(AppSpacing.xs),
+                                    decoration: BoxDecoration(
+                                      color: Colors.white,
+                                      borderRadius: BorderRadius.circular(
+                                        AppRadii.sm,
+                                      ),
+                                    ),
+                                    child: Image.network(
+                                      o.paymentSnapshot!.qrPreviewUrl!,
+                                      height: 150,
+                                      width: 150,
+                                      fit: BoxFit.contain,
+                                      errorBuilder: (_, _, _) => const SizedBox(
+                                        height: 100,
+                                        width: 100,
+                                        child: Center(
+                                          child: Icon(
+                                            Icons.qr_code_2_outlined,
+                                            size: 40,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(height: AppSpacing.xs),
+                              Text(
+                                'UPI ID: ${o.paymentSnapshot!.upiId ?? '—'}',
+                                textAlign: TextAlign.center,
+                                style: Theme.of(context).textTheme.bodySmall,
+                              ),
+                              if (o.paymentSnapshot!.paymentInstructions !=
+                                      null &&
+                                  o.paymentSnapshot!.paymentInstructions!
+                                      .trim()
+                                      .isNotEmpty) ...[
+                                const SizedBox(height: AppSpacing.xxs),
+                                Text(
+                                  o.paymentSnapshot!.paymentInstructions!.trim(),
+                                  textAlign: TextAlign.center,
+                                  style: Theme.of(context).textTheme.labelSmall,
+                                ),
+                              ],
+                              const SizedBox(height: AppSpacing.xs),
+                              Wrap(
+                                alignment: WrapAlignment.center,
+                                spacing: AppSpacing.xs,
+                                children: [
+                                  OutlinedButton.icon(
+                                    key: Key('customer_copy_seller_upi_${o.id}'),
+                                    onPressed: () async {
+                                      await Clipboard.setData(
+                                        ClipboardData(
+                                          text: o.paymentSnapshot!.upiId ?? '',
+                                        ),
+                                      );
+                                      if (!context.mounted) return;
+                                      ScaffoldMessenger.of(context).showSnackBar(
+                                        const SnackBar(
+                                          content: Text(
+                                            'Seller UPI ID copied to clipboard.',
+                                          ),
+                                        ),
+                                      );
+                                    },
+                                    icon: const Icon(Icons.copy, size: 16),
+                                    label: const Text('Copy UPI ID'),
+                                  ),
+                                ],
+                              ),
+                            ],
+                          ),
+                        )
+                      else
+                        NoticeBanner(
+                          key: Key('customer_seller_qr_unavailable_${o.id}'),
+                          tone: StatusTone.warning,
+                          message:
+                              'Assigned seller payment QR is currently unavailable or disabled. Please contact your seller for payment instructions.',
+                        ),
+                    ],
                     if (o.tickets.isNotEmpty) ...[
                       const SizedBox(height: AppSpacing.xs),
                       Text(

@@ -338,7 +338,7 @@ export async function createAdminPaymentScreenshotUrl(
     return { success: false, error: "Invalid payment." };
   }
   const admin = createSupabaseAdminClient();
-  const [{ data }, { data: paymentRow }, { data: roleRows }] =
+  const [{ data }, { data: paymentRow }, { data: roleRows }, { data: bucketInfo }] =
     await Promise.all([
       admin
         .from("payment_screenshots")
@@ -354,10 +354,17 @@ export async function createAdminPaymentScreenshotUrl(
         .from("profile_roles")
         .select("roles(name)")
         .eq("profile_id", user.id),
+      admin.storage.getBucket(PAYMENT_SCREENSHOT_BUCKET),
     ]);
 
   if (!data) {
     return { success: false, error: "No screenshot has been submitted." };
+  }
+  if (bucketInfo?.public === true) {
+    return { success: false, error: "Private screenshot storage security check failed." };
+  }
+  if (!/^[0-9a-f-]{36}\.(jpg|jpeg|png|webp)$/i.test(String(data.storage_path ?? ""))) {
+    return { success: false, error: "Invalid screenshot storage reference." };
   }
 
   const assignedRoles = (roleRows ?? [])

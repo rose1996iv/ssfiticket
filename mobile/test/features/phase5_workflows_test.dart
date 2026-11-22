@@ -141,6 +141,20 @@ void main() {
       final uploaded = await ctrl.pickAndUploadPaymentQr();
       expect(uploaded?.hasQrImage, isTrue);
 
+      // Preview-before-save flow
+      final staged = await ctrl.pickPaymentQrForPreview();
+      expect(staged, isNotNull);
+      expect(
+        container.read(sellerOperationsControllerProvider).stagedPaymentQr,
+        isNotNull,
+      );
+      final confirmed = await ctrl.confirmUploadStagedPaymentQr();
+      expect(confirmed?.hasQrImage, isTrue);
+      expect(
+        container.read(sellerOperationsControllerProvider).stagedPaymentQr,
+        isNull,
+      );
+
       when(() => repo.fetchPaymentSettings())
           .thenAnswer((_) async => removedSettings);
       final removed = await ctrl.removePaymentQr();
@@ -632,6 +646,37 @@ void main() {
                 ),
               ],
             ),
+            CustomerOrderSummaryItem(
+              id: 'ord-2',
+              orderNumber: 'ORD-2026-000202',
+              quantity: 1,
+              totalAmountPaise: 10000,
+              status: 'PENDING_PAYMENT',
+              createdAt: '2026-11-22T18:00:00Z',
+              paymentStatus: 'PENDING',
+              paymentSnapshot: CustomerOrderPaymentSnapshot(
+                upiId: 'seller007@okaxis',
+                accountName: 'Alpha SSFI',
+                sellerDisplayName: 'Alpha Seller',
+                paymentInstructions: 'Pay exact ₹100',
+                qrPreviewUrl: 'https://signed.preview.test/seller-qr.png',
+                isQrAvailable: true,
+              ),
+              tickets: [],
+            ),
+            CustomerOrderSummaryItem(
+              id: 'ord-3',
+              orderNumber: 'ORD-2026-000203',
+              quantity: 1,
+              totalAmountPaise: 10000,
+              status: 'PENDING_PAYMENT',
+              createdAt: '2026-11-22T18:05:00Z',
+              paymentStatus: 'PENDING',
+              paymentSnapshot: CustomerOrderPaymentSnapshot(
+                isQrAvailable: false,
+              ),
+              tickets: [],
+            ),
           ],
           tickets: [
             CustomerIssuedTicketItem(
@@ -693,6 +738,15 @@ void main() {
       await tester.tap(find.text('My Orders & Payment Status'));
       await tester.pumpAndSettle();
       expect(find.text('SENT'), findsOneWidget);
+      expect(
+        find.byKey(const Key('customer_seller_qr_card_ord-2')),
+        findsOneWidget,
+      );
+      expect(find.textContaining('seller007@okaxis'), findsOneWidget);
+      expect(
+        find.byKey(const Key('customer_seller_qr_unavailable_ord-3')),
+        findsOneWidget,
+      );
     });
   });
 }

@@ -128,12 +128,11 @@ void main() {
   });
 
   group('Phase 4H — SellerPaymentPanel Widget & Workflow Tests', () {
-    testWidgets('renders QR code, copies UPI ID & link, handles available/unavailable UPI app, and submits screenshot-only proof without UTR or auto-verification', (tester) async {
+    testWidgets('renders QR code, copies UPI ID & link, handles unavailable UPI app, and enforces read-only customer payment policy', (tester) async {
       final repo = _MockSellerOpsRepo();
       final picker = _MockScreenshotPicker();
       final unavailableLauncher =
           _FakeUpiLauncher(outcome: UpiLaunchOutcome.noCompatibleApp);
-      final jpegBytes = Uint8List.fromList([0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10]);
 
       String? clipboardText;
       tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
@@ -148,44 +147,6 @@ void main() {
       addTearDown(
         () => tester.binding.defaultBinaryMessenger
             .setMockMethodCallHandler(SystemChannels.platform, null),
-      );
-
-      when(() => picker.pickScreenshot()).thenAnswer(
-        (_) async => SelectedScreenshotFile(
-          bytes: jpegBytes,
-          fileName: 'payment-proof.jpg',
-          mimeType: 'image/jpeg',
-        ),
-      );
-      when(
-        () => repo.uploadOrderScreenshot(
-          orderId: 'ord-4h-1',
-          bytes: jpegBytes,
-          fileName: 'payment-proof.jpg',
-          mimeType: 'image/jpeg',
-        ),
-      ).thenAnswer(
-        (_) async => SellerScreenshotUploadResult(
-          replaced: false,
-          contentType: 'image/jpeg',
-          fileSizeBytes: jpegBytes.length,
-          uploadedAt: '2026-11-21T13:10:00Z',
-          order: _buildOrder(hasScreenshot: true),
-        ),
-      );
-      when(
-        () => repo.submitManualUpi(
-          orderId: 'ord-4h-1',
-          utr: '',
-          payerName: 'Ramesh Kumar',
-          paymentNote: 'Paid via QR',
-        ),
-      ).thenAnswer(
-        (_) async => _buildOrder(
-          status: 'PAYMENT_SUBMITTED',
-          paymentStatus: 'SUBMITTED',
-          hasScreenshot: true,
-        ),
       );
 
       final payerCtrl = TextEditingController();
@@ -228,12 +189,17 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // 1. QR rendered BEFORE screenshot upload; UTR field does NOT exist
+      // 1. QR rendered; UTR field & Seller payment/screenshot mutation controls do NOT exist
       expect(find.byType(QrImageView), findsOneWidget);
       expect(find.byKey(const Key('seller_upi_qr_view')), findsOneWidget);
       expect(find.text('UPI ID: seller007@upi'), findsOneWidget);
       expect(find.text('₹200.00 INR'), findsOneWidget);
       expect(find.byKey(const Key('seller_upi_utr_field')), findsNothing);
+      expect(find.byKey(const Key('seller_upload_screenshot_button')), findsNothing);
+      expect(find.byKey(const Key('seller_upi_payer_field')), findsNothing);
+      expect(find.byKey(const Key('seller_payment_note_field')), findsNothing);
+      expect(find.byKey(const Key('seller_submit_upi_button')), findsNothing);
+      expect(find.byKey(const Key('seller_readonly_payment_notice')), findsOneWidget);
 
       // 2. Copy UPI ID & Copy Payment Link
       await tester.ensureVisible(find.byKey(const Key('seller_copy_upi_id_button')));
@@ -252,23 +218,6 @@ void main() {
       await tester.pumpAndSettle();
       expect(unavailableLauncher.lastLaunchedUri?.scheme, 'upi');
       expect(find.textContaining('No compatible UPI app'), findsOneWidget);
-
-      // 4. Select screenshot, fill optional details, submit proof without UTR
-      await tester.ensureVisible(find.byKey(const Key('seller_upload_screenshot_button')));
-      await tester.tap(find.byKey(const Key('seller_upload_screenshot_button')));
-      await tester.pumpAndSettle();
-      expect(find.byKey(const Key('seller_screenshot_preview_image')), findsOneWidget);
-
-      await tester.enterText(find.byKey(const Key('seller_upi_payer_field')), 'Ramesh Kumar');
-      await tester.enterText(find.byKey(const Key('seller_payment_note_field')), 'Paid via QR');
-      await tester.ensureVisible(find.byKey(const Key('seller_submit_upi_button')));
-      await tester.tap(find.byKey(const Key('seller_submit_upi_button')));
-      await tester.pumpAndSettle();
-
-      // 5. Transitions to PAYMENT_SUBMITTED (awaiting manual admin review), never VERIFIED or tickets issued
-      expect(find.text('PAYMENT_SUBMITTED'), findsOneWidget);
-      expect(find.text('Payment: SUBMITTED'), findsOneWidget);
-      expect(find.textContaining('Awaiting manual admin verification'), findsOneWidget);
       expect(find.textContaining('Issued Tickets'), findsNothing);
     });
 

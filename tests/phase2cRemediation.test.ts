@@ -207,6 +207,22 @@ test("REV-2C-04 & REV-2C-05: Direct verifyOrderAccess enforces active profile, S
   });
   assert.equal(revokedSellerRole.authorized, false);
 
+  // 3b. Active owning seller CANNOT obtain WRITE or CONSUME_WRITE access (read-only customer payments)
+  const sellerWriteDenied = await verifyOrderAccess(ORDER_ID, "WRITE", {
+    skipRateLimit: true,
+    deps: {
+      getAuthenticatedUser: async () => ({ id: USER_SELLER }),
+      isProfileActive: async () => true,
+      isStaffUser: async () => false,
+      hasSellerRole: async () => true,
+      getActiveSellerByProfileId: async () => ({ id: SELLER_A_ID, is_active: true }),
+      getOrderSellerId: async () => SELLER_A_ID,
+      getOrderCookie: async () => null,
+    },
+  });
+  assert.equal(sellerWriteDenied.authorized, false);
+  assert.equal(sellerWriteDenied.code, "UNAUTHORIZED_NO_TOKEN");
+
   // 4. Inactive staff profile -> denied even if is_staff=true
   const inactiveStaff = await verifyOrderAccess(ORDER_ID, "READ", {
     skipRateLimit: true,

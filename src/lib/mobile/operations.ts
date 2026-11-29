@@ -17,9 +17,7 @@ import {
   PAYMENT_SCREENSHOT_DOWNLOAD_TTL_SECONDS,
 } from "../payment/screenshotDownload.ts";
 import {
-  MAX_PAYMENT_SCREENSHOT_BYTES,
   PAYMENT_SCREENSHOT_BUCKET,
-  validatePaymentScreenshot,
   type PaymentScreenshotType,
 } from "../payment/screenshot.ts";
 import { buildUpiPaymentUri } from "../payment/upi.ts";
@@ -106,27 +104,6 @@ const createSellerOrderSchema = z.object({
     .int()
     .min(1, "Minimum 1 ticket.")
     .max(1000, "Maximum 1,000 tickets per seller order."),
-});
-
-const submitSellerUpiSchema = z.object({
-  utr: z
-    .string()
-    .trim()
-    .max(64, "UTR reference cannot exceed 64 characters.")
-    .optional()
-    .default(""),
-  payerName: z
-    .string()
-    .trim()
-    .max(120, "Payer name cannot exceed 120 characters.")
-    .optional()
-    .default(""),
-  paymentNote: z
-    .string()
-    .trim()
-    .max(300, "Payment note cannot exceed 300 characters.")
-    .optional()
-    .default(""),
 });
 
 const adminPaymentDecisionSchema = z.discriminatedUnion("action", [
@@ -2864,101 +2841,12 @@ export async function handleMobileSellerOrderPaymentSubmitPost(
     30
   );
   if (!auth.ok) return auth.response;
-
-  if (!UUID_RE.test(orderId)) {
-    return mobileError(400, "BAD_REQUEST", "Invalid order ID format.");
-  }
-
-  let body: unknown;
-  try {
-    body = await request.json();
-  } catch {
-    return mobileError(400, "BAD_REQUEST", "Invalid JSON request body.");
-  }
-
-  const parsed = submitSellerUpiSchema.safeParse(body ?? {});
-  if (!parsed.success) {
-    const firstMsg =
-      parsed.error.issues?.[0]?.message ?? "Invalid payment reference details.";
-    return mobileError(400, "BAD_REQUEST", firstMsg);
-  }
-
-  const cleanUtr = parsed.data.utr ? parsed.data.utr.trim() : null;
-  if (cleanUtr && cleanUtr.length < 6) {
-    return mobileError(
-      400,
-      "BAD_REQUEST",
-      "UTR / Reference must be at least 6 characters when provided."
-    );
-  }
-  const cleanPayerName = parsed.data.payerName
-    ? parsed.data.payerName.trim()
-    : null;
-  const cleanPaymentNote = parsed.data.paymentNote
-    ? parsed.data.paymentNote.trim()
-    : null;
-
-  try {
-    const sellerRes = await resolveAuthenticatedSeller(auth.user, resolvedDeps);
-    if (!sellerRes.ok) return sellerRes.response;
-
-    await resolvedDeps.submitSellerManualUpiRpc({
-      sellerId: sellerRes.seller.id,
-      actorUserId: auth.user.id,
-      orderId,
-      utr: cleanUtr,
-      payerName: cleanPayerName,
-      paymentNote: cleanPaymentNote,
-    });
-
-    const updatedOrder = await resolvedDeps.getSellerOrderById(
-      sellerRes.seller.id,
-      orderId
-    );
-    return mobileOk({ order: updatedOrder });
-  } catch (err) {
-    const code = err instanceof Error ? err.message : "";
-    if (code === "OWNERSHIP_DENIED") {
-      return mobileError(
-        403,
-        "FORBIDDEN",
-        "This order does not belong to your seller account."
-      );
-    }
-    if (code === "ALREADY_SUBMITTED") {
-      return mobileError(
-        400,
-        "BAD_REQUEST",
-        "A payment reference has already been submitted for this order and is currently under review."
-      );
-    }
-    if (code === "ORDER_NOT_ELIGIBLE") {
-      return mobileError(
-        400,
-        "BAD_REQUEST",
-        "This order is not eligible for payment submission."
-      );
-    }
-    if (code === "SCREENSHOT_REQUIRED") {
-      return mobileError(
-        400,
-        "BAD_REQUEST",
-        "A payment confirmation screenshot is mandatory before submitting payment proof."
-      );
-    }
-    if (code === "DUPLICATE_UTR_OR_SUBMISSION") {
-      return mobileError(
-        400,
-        "BAD_REQUEST",
-        "This UTR reference or payment has already been submitted."
-      );
-    }
-    return mobileError(
-      400,
-      "BAD_REQUEST",
-      "This payment cannot be submitted in its current state."
-    );
-  }
+  void orderId;
+  return mobileError(
+    403,
+    "FORBIDDEN",
+    "Sellers have read-only access to customer payments. Customers must submit their payment screenshot directly."
+  );
 }
 
 export async function handleMobileSellerOrderScreenshotPost(
@@ -2975,119 +2863,12 @@ export async function handleMobileSellerOrderScreenshotPost(
     30
   );
   if (!auth.ok) return auth.response;
-
-  if (!UUID_RE.test(orderId)) {
-    return mobileError(400, "BAD_REQUEST", "Invalid order ID format.");
-  }
-
-  let formData: FormData;
-  try {
-    formData = await request.formData();
-  } catch {
-    return mobileError(
-      400,
-      "BAD_REQUEST",
-      "Expected multipart/form-data payload containing a screenshot file."
-    );
-  }
-
-  const rawFile = formData.get("screenshot");
-  if (!rawFile || typeof rawFile === "string" || typeof rawFile.arrayBuffer !== "function") {
-    return mobileError(
-      400,
-      "BAD_REQUEST",
-      "A valid payment screenshot image file is required."
-    );
-  }
-
-  const fileObj = rawFile as File;
-  if (fileObj.size < 1 || fileObj.size > MAX_PAYMENT_SCREENSHOT_BYTES) {
-    return mobileError(
-      400,
-      "BAD_REQUEST",
-      "The screenshot must be between 1 byte and 2 MB."
-    );
-  }
-
-  let bytes: Uint8Array;
-  let validated: { contentType: PaymentScreenshotType; extension: string };
-  try {
-    bytes = new Uint8Array(await fileObj.arrayBuffer());
-    validated = validatePaymentScreenshot(fileObj, bytes);
-    validateMobileScreenshotFilename(fileObj.name, validated.contentType);
-  } catch (err) {
-    return mobileError(
-      400,
-      "BAD_REQUEST",
-      err instanceof Error
-        ? err.message
-        : "Upload a valid JPEG, PNG, or WebP payment screenshot (max 2 MB)."
-    );
-  }
-
-  try {
-    const sellerRes = await resolveAuthenticatedSeller(auth.user, resolvedDeps);
-    if (!sellerRes.ok) return sellerRes.response;
-
-    const uploadFn =
-      resolvedDeps.uploadSellerOrderScreenshot ??
-      createDefaultMobileOperationsDeps().uploadSellerOrderScreenshot!;
-
-    const uploadResult = await uploadFn({
-      sellerId: sellerRes.seller.id,
-      actorUserId: auth.user.id,
-      orderId,
-      bytes,
-      contentType: validated.contentType,
-      extension: validated.extension,
-      fileSizeBytes: bytes.byteLength,
-    });
-
-    const updatedOrder = await resolvedDeps.getSellerOrderById(
-      sellerRes.seller.id,
-      orderId
-    );
-
-    // Never return raw storage_path, signed URLs, or public URLs
-    return mobileOk(
-      {
-        replaced: uploadResult.replaced,
-        contentType: uploadResult.contentType,
-        fileSizeBytes: uploadResult.fileSizeBytes,
-        uploadedAt: uploadResult.uploadedAt,
-        order: updatedOrder,
-      },
-      uploadResult.replaced ? 200 : 201
-    );
-  } catch (err) {
-    const code = err instanceof Error ? err.message : "";
-    if (code === "OWNERSHIP_DENIED") {
-      return mobileError(
-        403,
-        "FORBIDDEN",
-        "This order does not belong to your seller account."
-      );
-    }
-    if (code === "ORDER_NOT_EDITABLE" || code === "PAYMENT_NOT_EDITABLE") {
-      return mobileError(
-        400,
-        "BAD_REQUEST",
-        "This payment has already been finalized and its screenshot proof cannot be modified."
-      );
-    }
-    if (code === "PUBLIC_BUCKET_VIOLATION") {
-      return mobileError(
-        503,
-        "SERVICE_UNAVAILABLE",
-        "Payment screenshot storage security verification failed."
-      );
-    }
-    return mobileError(
-      500,
-      "INTERNAL_ERROR",
-      "Unable to save payment screenshot at this time. Please retry."
-    );
-  }
+  void orderId;
+  return mobileError(
+    403,
+    "FORBIDDEN",
+    "Sellers have read-only access to customer payments. Only customers can upload their payment screenshot."
+  );
 }
 
 // ============================================================================

@@ -143,7 +143,7 @@ test("Phase 2B.1: WhatsApp Delivery Authorization", async (t) => {
     }
   });
 
-  await t.test("Permits active SELLER for own order and denies cross-seller IDOR", () => {
+  await t.test("Denies SELLER (both owning and cross-seller) because WhatsApp delivery is Admin-only", () => {
     const sellerA: WhatsAppAuthContext = {
       userId: USER_SELLER_A,
       userEmail: "seller-a@example.com",
@@ -152,10 +152,8 @@ test("Phase 2B.1: WhatsApp Delivery Authorization", async (t) => {
       sellerRecord: { id: SELLER_A_ID, is_active: true },
     };
     const resOwn = evaluateWhatsAppDeliveryAuthorization(ORDER_ID, sellerA, makeOrder());
-    assert.equal(resOwn.authorized, true);
-    if (resOwn.authorized) {
-      assert.equal(resOwn.actorRole, "SELLER");
-    }
+    assert.equal(resOwn.authorized, false);
+    assert.equal(resOwn.code, "FORBIDDEN");
 
     const sellerB: WhatsAppAuthContext = {
       userId: USER_SELLER_B,

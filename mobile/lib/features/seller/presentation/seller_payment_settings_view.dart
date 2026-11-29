@@ -119,7 +119,7 @@ class _SellerPaymentSettingsViewState extends State<SellerPaymentSettingsView> {
                       label: (settings?.hasQrImage ?? false)
                           ? ((settings?.isQrActive ?? false)
                               ? 'QR ACTIVE'
-                              : 'QR STORED')
+                              : 'QR PENDING APPROVAL')
                           : 'NO QR UPLOADED',
                       tone: (settings?.isQrActive ?? false)
                           ? StatusTone.success
@@ -344,12 +344,17 @@ class _SellerPaymentSettingsViewState extends State<SellerPaymentSettingsView> {
                 SwitchListTile(
                   key: const Key('seller_settings_qr_active_switch'),
                   contentPadding: EdgeInsets.zero,
-                  title: const Text('Activate Personal UPI QR for New Orders'),
-                  subtitle: const Text(
-                    'Requires both a valid UPI ID and an uploaded QR image.',
+                  title: const Text('Personal UPI QR Active for New Orders'),
+                  subtitle: Text(
+                    (settings?.isQrActive ?? false)
+                        ? 'Approved by an Administrator. Toggle off to pause using this QR on new orders.'
+                        : (settings?.hasQrImage ?? false)
+                            ? 'Pending Administrator verification and activation. Once approved by an Admin, you may pause it here.'
+                            : 'Upload your QR image and save your UPI ID to request Administrator activation.',
                   ),
-                  value: _isQrActive,
-                  onChanged: opsState.isSavingPaymentSettings
+                  value: (settings?.isQrActive ?? false) ? _isQrActive : false,
+                  onChanged: opsState.isSavingPaymentSettings ||
+                          !(settings?.isQrActive ?? false)
                       ? null
                       : (val) => setState(() => _isQrActive = val),
                 ),

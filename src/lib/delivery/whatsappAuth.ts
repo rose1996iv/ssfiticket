@@ -40,17 +40,16 @@ export type WhatsAppAuthzResult =
       error: string;
     };
 
-const STAFF_ROLES: readonly WhatsAppActorRole[] = ["SUPER_ADMIN", "ADMIN", "FUNDRAISING_MANAGER"];
+const STAFF_ROLES: readonly WhatsAppActorRole[] = ["SUPER_ADMIN", "ADMIN"];
 
 /**
  * Pure, deterministic authorization evaluator for WhatsApp ticket delivery actions.
  * Enforces:
  *   1. Valid authenticated user identity (never trusts client-supplied IDs/roles)
  *   2. Active profile check
- *   3. Role authorization: SUPER_ADMIN / ADMIN / FUNDRAISING_MANAGER or active owning SELLER
- *   4. Strict deny-by-default for CUSTOMER, unknown, or inactive accounts
- *   5. Object-level ownership (SELLER must own order.seller_id via canonical sellers.profile_id)
- *   6. Ticket-to-order and ticket-to-campaign relationship integrity
+ *   3. Role authorization: strictly SUPER_ADMIN / ADMIN only (Admin/Super Admin own all delivery operations)
+ *   4. Strict deny-by-default for SELLER, CUSTOMER, unknown, or inactive accounts
+ *   5. Ticket-to-order and ticket-to-campaign relationship integrity
  */
 export function evaluateWhatsAppDeliveryAuthorization(
   orderId: string,
@@ -83,13 +82,12 @@ export function evaluateWhatsAppDeliveryAuthorization(
 
   const roleSet = new Set(auth.roles);
   const staffRole = STAFF_ROLES.find((r) => roleSet.has(r));
-  const isSeller = roleSet.has("SELLER");
 
-  if (!staffRole && !isSeller) {
+  if (!staffRole) {
     return {
       authorized: false,
       code: "FORBIDDEN",
-      error: "You do not have permission to perform WhatsApp ticket delivery actions.",
+      error: "Only Administrators and Super Administrators are authorized to perform ticket delivery operations.",
     };
   }
 
@@ -107,25 +105,6 @@ export function evaluateWhatsAppDeliveryAuthorization(
       code: "TICKET_RELATIONSHIP_MISMATCH",
       error: "Order reference mismatch.",
     };
-  }
-
-  // Object-level ownership for non-staff sellers
-  if (!staffRole) {
-    if (!auth.sellerRecord || !auth.sellerRecord.is_active) {
-      return {
-        authorized: false,
-        code: "FORBIDDEN",
-        error: "Active seller profile required to access this order.",
-      };
-    }
-
-    if (!order.seller_id || order.seller_id !== auth.sellerRecord.id) {
-      return {
-        authorized: false,
-        code: "FORBIDDEN",
-        error: "You are not authorized to access ticket delivery for this order.",
-      };
-    }
   }
 
   // Verify every associated ticket belongs to the intended order and campaign
@@ -151,7 +130,7 @@ export function evaluateWhatsAppDeliveryAuthorization(
   return {
     authorized: true,
     actorUserId: auth.userId,
-    actorRole: staffRole ?? "SELLER",
+    actorRole: staffRole,
     actorEmail: auth.userEmail,
   };
 }

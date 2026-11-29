@@ -21,12 +21,13 @@ export function PublicDrawWinnersSection({
   campaignPublicId = CANONICAL_CAMPAIGN_PUBLIC_ID,
 }: PublicDrawWinnersSectionProps) {
   const [winners, setWinners] = useState<PublicDrawWinnerRecord[]>(initialWinners);
+  const [prevInitialWinners, setPrevInitialWinners] = useState<PublicDrawWinnerRecord[]>(initialWinners);
+  if (initialWinners !== prevInitialWinners) {
+    setPrevInitialWinners(initialWinners);
+    setWinners(initialWinners);
+  }
   const [isRefreshing, setIsRefreshing] = useState(false);
   const hadDisconnectRef = useRef(false);
-
-  useEffect(() => {
-    setWinners(initialWinners);
-  }, [initialWinners]);
 
   const refreshPublicWinners = useCallback(async () => {
     setIsRefreshing(true);

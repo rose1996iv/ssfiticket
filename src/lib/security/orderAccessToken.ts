@@ -438,49 +438,52 @@ export async function verifyOrderAccess(
         }
 
         // REV-2C-05: Check authoritative SELLER role AND active canonical sellers.profile_id ownership
-        const hasSellerRole = customDeps?.hasSellerRole
-          ? await customDeps.hasSellerRole(user.id)
-          : await (async () => {
-              const admin = await getAdmin();
-              const { data } = await admin.rpc("has_role", {
-                p_user_id: user.id,
-                p_role: "SELLER",
-              });
-              return data === true;
-            })();
-
-        if (hasSellerRole) {
-          const sellerRow = customDeps?.getActiveSellerByProfileId
-            ? await customDeps.getActiveSellerByProfileId(user.id)
+        // Seller customer-payment access is strictly READ-ONLY; screenshot/payment WRITE mutations require customer token or staff.
+        if (mode === "READ") {
+          const hasSellerRole = customDeps?.hasSellerRole
+            ? await customDeps.hasSellerRole(user.id)
             : await (async () => {
                 const admin = await getAdmin();
-                const { data } = await admin
-                  .from("sellers")
-                  .select("id, is_active")
-                  .eq("profile_id", user.id)
-                  .maybeSingle();
-                return data ? { id: data.id, is_active: data.is_active === true } : null;
+                const { data } = await admin.rpc("has_role", {
+                  p_user_id: user.id,
+                  p_role: "SELLER",
+                });
+                return data === true;
               })();
 
-          if (sellerRow && sellerRow.is_active === true) {
-            const orderSellerId = customDeps?.getOrderSellerId
-              ? await customDeps.getOrderSellerId(orderId)
+          if (hasSellerRole) {
+            const sellerRow = customDeps?.getActiveSellerByProfileId
+              ? await customDeps.getActiveSellerByProfileId(user.id)
               : await (async () => {
                   const admin = await getAdmin();
                   const { data } = await admin
-                    .from("orders")
-                    .select("seller_id")
-                    .eq("id", orderId)
+                    .from("sellers")
+                    .select("id, is_active")
+                    .eq("profile_id", user.id)
                     .maybeSingle();
-                  return data?.seller_id ?? null;
+                  return data ? { id: data.id, is_active: data.is_active === true } : null;
                 })();
 
-            if (orderSellerId && orderSellerId === sellerRow.id) {
-              return {
-                authorized: true,
-                role: "SELLER",
-                code: "AUTHORIZED_SELLER",
-              };
+            if (sellerRow && sellerRow.is_active === true) {
+              const orderSellerId = customDeps?.getOrderSellerId
+                ? await customDeps.getOrderSellerId(orderId)
+                : await (async () => {
+                    const admin = await getAdmin();
+                    const { data } = await admin
+                      .from("orders")
+                      .select("seller_id")
+                      .eq("id", orderId)
+                      .maybeSingle();
+                    return data?.seller_id ?? null;
+                  })();
+
+              if (orderSellerId && orderSellerId === sellerRow.id) {
+                return {
+                  authorized: true,
+                  role: "SELLER",
+                  code: "AUTHORIZED_SELLER",
+                };
+              }
             }
           }
         }

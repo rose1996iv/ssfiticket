@@ -1,37 +1,13 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { z } from "zod";
 import { requireRole } from "@/lib/auth/server";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import {
+  resolveSellerPaymentSettingsPatch,
   SELLER_PAYMENT_QR_BUCKET,
   validateSellerPaymentQr,
 } from "@/lib/payment/sellerQr";
-
-const sellerPaymentDetailsSchema = z.object({
-  upiId: z
-    .string()
-    .trim()
-    .min(3, "UPI ID must be at least 3 characters.")
-    .max(80, "UPI ID cannot exceed 80 characters.")
-    .regex(/^[\w.-]+@[\w.-]+$/, "Enter a valid UPI ID format (e.g. name@bank).")
-    .optional()
-    .or(z.literal("")),
-  accountName: z
-    .string()
-    .trim()
-    .max(120, "Account holder name cannot exceed 120 characters.")
-    .optional()
-    .or(z.literal("")),
-  paymentInstructions: z
-    .string()
-    .trim()
-    .max(500, "Payment instructions cannot exceed 500 characters.")
-    .optional()
-    .or(z.literal("")),
-  isQrActive: z.boolean().default(false),
-});
 
 async function getAuthenticatedSeller() {
   const user = await requireRole("SELLER");
@@ -55,6 +31,8 @@ async function getAuthenticatedSeller() {
 
 /**
  * Uploads or replaces the seller's payment QR code.
+ * New or replaced QR images always set `is_qr_active: false` and require
+ * Administrator verification (`adminActivateSellerPaymentQr`) before activation.
  */
 export async function uploadSellerPaymentQr(
   formData: FormData
@@ -65,6 +43,13 @@ export async function uploadSellerPaymentQr(
 
     if (!(file instanceof File)) {
       return { success: false, error: "Please choose a QR image file to upload." };
+    }
+
+    const { data: bucketInfo, error: bucketErr } = await admin.storage.getBucket(
+      SELLER_PAYMENT_QR_BUCKET
+    );
+    if (bucketErr || !bucketInfo || bucketInfo.public === true) {
+      return { success: false, error: "Private QR storage security check failed." };
     }
 
     const bytes = new Uint8Array(await file.arrayBuffer());
@@ -143,7 +128,74 @@ export async function uploadSellerPaymentQr(
 }
 
 /**
- * Updates text-based payment details and activation toggle.
+ * Removes the authenticated seller's personal payment QR code and disables QR acceptance.
+ */
+export async function removeSellerPaymentQr(): Promise<{
+  success: boolean;
+  error?: string;
+}> {
+  try {
+    const { admin, seller, user } = await getAuthenticatedSeller();
+    const existingPath = seller.qr_storage_path;
+
+    const { error: dbError } = await admin
+      .from("sellers")
+      .update({
+        qr_storage_path: null,
+        qr_content_type: null,
+        is_qr_active: false,
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", seller.id);
+
+    if (dbError) {
+      throw new Error("Unable to remove QR details from your profile.");
+    }
+
+    if (existingPath) {
+      await admin.storage.from(SELLER_PAYMENT_QR_BUCKET).remove([existingPath]);
+    }
+
+    await admin.from("audit_logs").insert({
+      actor_user_id: user.id,
+      action: "SELLER_PAYMENT_QR_REMOVED",
+      entity_type: "seller",
+      entity_id: seller.id,
+      metadata: {
+        actor_role: "SELLER",
+        seller_id: seller.id,
+        seller_code: seller.seller_code,
+        reason: "Seller removed personal payment QR image",
+        old_value: {
+          qr_storage_key: existingPath || null,
+          is_qr_active: seller.is_qr_active,
+        },
+        new_value: {
+          qr_storage_key: null,
+          is_qr_active: false,
+        },
+      },
+    });
+
+    revalidatePath("/seller/payment-settings");
+    revalidatePath("/seller");
+    revalidatePath("/admin/sellers");
+    revalidatePath("/admin/audit-logs");
+
+    return { success: true };
+  } catch (err) {
+    return {
+      success: false,
+      error: err instanceof Error ? err.message : "Failed to remove payment QR.",
+    };
+  }
+}
+
+/**
+ * Updates text-based payment details and activation toggle using the shared
+ * Seller QR policy (`resolveSellerPaymentSettingsPatch`).
+ * Sellers can voluntarily pause/deactivate their QR, but activating/approving
+ * a QR requires Administrator verification.
  */
 export async function updateSellerPaymentDetails(
   formData: FormData
@@ -151,36 +203,38 @@ export async function updateSellerPaymentDetails(
   try {
     const { admin, seller, user } = await getAuthenticatedSeller();
 
-    const parsed = sellerPaymentDetailsSchema.safeParse({
-      upiId: formData.get("upiId") || "",
-      accountName: formData.get("accountName") || "",
-      paymentInstructions: formData.get("paymentInstructions") || "",
-      isQrActive: formData.get("isQrActive") === "true" || formData.get("isQrActive") === "on",
-    });
+    const rawUpiId = formData.get("upiId");
+    const rawAccountName = formData.get("accountName");
+    const rawInstructions = formData.get("paymentInstructions");
+    const rawIsQrActive = formData.get("isQrActive");
 
-    if (!parsed.success) {
-      const msg = parsed.error.issues?.[0]?.message ?? "Invalid payment details.";
-      return { success: false, error: msg };
-    }
+    const resolved = resolveSellerPaymentSettingsPatch(
+      {
+        upiId: seller.upi_id ?? null,
+        accountName: seller.account_name ?? null,
+        paymentInstructions: seller.payment_instructions ?? null,
+        qrStoragePath: seller.qr_storage_path ?? null,
+        isQrActive: Boolean(seller.is_qr_active),
+      },
+      {
+        upiId: typeof rawUpiId === "string" ? rawUpiId : "",
+        accountName: typeof rawAccountName === "string" ? rawAccountName : "",
+        paymentInstructions: typeof rawInstructions === "string" ? rawInstructions : "",
+        isQrActive: rawIsQrActive === "true" || rawIsQrActive === "on",
+      }
+    );
 
-    // Sellers can voluntarily pause/deactivate their QR, but activating/approving a QR requires Administrator verification.
-    let targetIsQrActive = seller.is_qr_active;
-    if (parsed.data.isQrActive === false) {
-      targetIsQrActive = false;
-    } else if (parsed.data.isQrActive === true && !seller.is_qr_active) {
-      return {
-        success: false,
-        error: "Seller QR activation requires Administrator verification. Please upload your QR and UPI details; an SSFI Administrator will activate your account.",
-      };
+    if (!resolved.ok) {
+      return { success: false, error: resolved.error };
     }
 
     const { error } = await admin
       .from("sellers")
       .update({
-        upi_id: parsed.data.upiId || null,
-        account_name: parsed.data.accountName || null,
-        payment_instructions: parsed.data.paymentInstructions || null,
-        is_qr_active: targetIsQrActive,
+        upi_id: resolved.upiId,
+        account_name: resolved.accountName,
+        payment_instructions: resolved.paymentInstructions,
+        is_qr_active: resolved.isQrActive,
         updated_at: new Date().toISOString(),
       })
       .eq("id", seller.id);
@@ -206,10 +260,10 @@ export async function updateSellerPaymentDetails(
           is_qr_active: seller.is_qr_active,
         },
         new_value: {
-          upi_id: parsed.data.upiId || null,
-          account_name: parsed.data.accountName || null,
-          payment_instructions: parsed.data.paymentInstructions || null,
-          is_qr_active: targetIsQrActive,
+          upi_id: resolved.upiId,
+          account_name: resolved.accountName,
+          payment_instructions: resolved.paymentInstructions,
+          is_qr_active: resolved.isQrActive,
         },
       },
     });
@@ -240,6 +294,13 @@ export async function createSellerOwnQrSignedUrl(): Promise<{
     const { admin, seller } = await getAuthenticatedSeller();
     if (!seller.qr_storage_path) {
       return { success: false, error: "No QR code has been uploaded yet." };
+    }
+
+    const { data: bucketInfo, error: bucketErr } = await admin.storage.getBucket(
+      SELLER_PAYMENT_QR_BUCKET
+    );
+    if (bucketErr || !bucketInfo || bucketInfo.public === true) {
+      return { success: false, error: "Private QR storage security check failed." };
     }
 
     const { data, error } = await admin.storage

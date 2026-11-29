@@ -245,6 +245,72 @@ test("Phase 5A — Seller Payment Settings & QR Management", async (t) => {
     );
     assert.equal(noQrEnable.status, 400);
 
+    // Enabling without UPI ID fails with 400 even when QR exists
+    const noUpiEnable = await handleMobileSellerPaymentSettingsPatch(
+      {
+        headers: makeAuthHeaders(),
+        json: async () => ({ isQrActive: true }),
+      },
+      makeDeps("SELLER", {
+        getSellerByProfileId: async () => ({
+          id: SELLER_ID,
+          seller_code: "SELLER-007",
+          display_name: "Alpha",
+          is_active: true,
+          is_qr_active: false,
+          qr_storage_path: `${SELLER_ID}/existing.png`,
+          qr_content_type: "image/png",
+          upi_id: null,
+          account_name: null,
+          payment_instructions: null,
+        }),
+      })
+    );
+    assert.equal(noUpiEnable.status, 400);
+
+    // Self-activation while is_qr_active=false is blocked with 403 (requires Admin verification)
+    const selfActivateBlocked = await handleMobileSellerPaymentSettingsPatch(
+      {
+        headers: makeAuthHeaders(),
+        json: async () => ({ upiId: "valid@okaxis", isQrActive: true }),
+      },
+      makeDeps("SELLER", {
+        getSellerByProfileId: async () => ({
+          id: SELLER_ID,
+          seller_code: "SELLER-007",
+          display_name: "Alpha",
+          is_active: true,
+          is_qr_active: false,
+          qr_storage_path: `${SELLER_ID}/existing.png`,
+          qr_content_type: "image/png",
+          upi_id: "valid@okaxis",
+          account_name: null,
+          payment_instructions: null,
+        }),
+      })
+    );
+    assert.equal(selfActivateBlocked.status, 403);
+
+    // Clearing UPI ID while QR remains active is rejected (400)
+    const clearUpiBlocked = await handleMobileSellerPaymentSettingsPatch(
+      {
+        headers: makeAuthHeaders(),
+        json: async () => ({ upiId: "" }),
+      },
+      makeDeps("SELLER")
+    );
+    assert.equal(clearUpiBlocked.status, 400);
+
+    // Non-SELLER role (ADMIN, CUSTOMER) cannot access or mutate seller QR settings
+    const adminForbidden = await handleMobileSellerPaymentSettingsPatch(
+      {
+        headers: makeAuthHeaders(),
+        json: async () => ({ isQrActive: false }),
+      },
+      makeDeps("ADMIN")
+    );
+    assert.equal(adminForbidden.status, 403);
+
     const enableWithQr = await handleMobileSellerPaymentSettingsPatch(
       {
         headers: makeAuthHeaders(),
@@ -280,6 +346,7 @@ test("Phase 5A — Seller Payment Settings & QR Management", async (t) => {
       data: Record<string, unknown>;
     };
     assert.equal(uploadBody.data.replaced, true);
+    assert.equal(uploadBody.data.isQrActive, false);
     assert.equal("storagePath" in uploadBody.data, false);
 
     // Spoofed SVG rejected
@@ -582,7 +649,7 @@ test("Priority 3 — Safe Resend Email & Free WhatsApp Click-to-Chat Delivery", 
     );
   });
 
-  await t.test("WhatsApp delivery prep permits ADMIN & owning SELLER, blocks non-owning SELLER & CUSTOMER, masks phone", async () => {
+  await t.test("WhatsApp delivery prep permits ADMIN & SUPER_ADMIN, blocks SELLER & CUSTOMER, masks phone", async () => {
     const ok = await handleMobileAdminOrderWhatsAppGet(
       { headers: makeAuthHeaders() },
       ORDER_ID,
@@ -595,16 +662,12 @@ test("Priority 3 — Safe Resend Email & Free WhatsApp Click-to-Chat Delivery", 
     assert.ok(body.data.whatsapp.url.startsWith("https://wa.me/"));
     assert.equal(body.data.whatsapp.recipientMasked, "91****9999");
 
-    const nonOwner = await handleMobileAdminOrderWhatsAppGet(
+    const sellerBlocked = await handleMobileAdminOrderWhatsAppGet(
       { headers: makeAuthHeaders() },
-      OTHER_ORDER_ID,
-      makeDeps("SELLER", {
-        prepareOrderWhatsAppDelivery: async () => {
-          throw new Error("OWNERSHIP_DENIED");
-        },
-      })
+      ORDER_ID,
+      makeDeps("SELLER")
     );
-    assert.equal(nonOwner.status, 403);
+    assert.equal(sellerBlocked.status, 403);
 
     const cust = await handleMobileAdminOrderWhatsAppGet(
       { headers: makeAuthHeaders() },

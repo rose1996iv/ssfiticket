@@ -9,19 +9,12 @@ import { whatsappSchema, emailSchema } from "@/lib/validation/contact";
 import { formatIstDateTime } from "@/lib/date/timezone";
 import { dispatchOrderTicketDeliveries } from "@/lib/delivery/service";
 import { isFeatureEnabled } from "@/lib/config/featureFlags";
-import { isNextRedirectError } from "@/lib/navigation/redirect";
 
 const saleSchema = z.object({
   name: z.string().trim().min(2, "Full name must be at least 2 characters.").max(120, "Name cannot exceed 120 characters."),
   whatsapp: whatsappSchema,
   email: emailSchema,
   quantity: z.coerce.number().int().min(1, "Minimum 1 ticket.").max(1000, "Maximum 1,000 tickets per seller order."),
-});
-
-const utrSchema = z.object({
-  orderId: z.string().uuid("Invalid order ID."),
-  utr: z.string().trim().nullish().default(""),
-  payerName: z.string().trim().max(120, "Payer name cannot exceed 120 characters.").nullish().default(""),
 });
 
 async function currentSellerContext() {
@@ -50,11 +43,6 @@ async function currentSellerContext() {
   }
 
   return { seller: data, sellerId: data.id as string, userId: user.id as string };
-}
-
-async function currentSellerId() {
-  const { sellerId } = await currentSellerContext();
-  return sellerId;
 }
 
 export async function createSale(formData: FormData) {
@@ -225,121 +213,13 @@ export async function submitManualUpi(formData: FormData): Promise<{
   error?: string;
   redirectUrl?: string;
 }> {
-  try {
-    const rawOrderId = formData.get("orderId");
-    const rawUtr = formData.get("utr");
-    const rawPayerName = formData.get("payerName");
-
-    const parsed = utrSchema.safeParse({
-      orderId: typeof rawOrderId === "string" ? rawOrderId : undefined,
-      utr: typeof rawUtr === "string" ? rawUtr.trim() : "",
-      payerName: typeof rawPayerName === "string" ? rawPayerName.trim() : "",
-    });
-
-    if (!parsed.success) {
-      const firstError = parsed.error.issues?.[0]?.message ?? parsed.error.message ?? "Enter a valid reference.";
-      return { success: false, error: firstError };
-    }
-
-    const sellerId = await currentSellerId();
-    const admin = createSupabaseAdminClient();
-
-    const { data: order, error: orderErr } = await admin
-      .from("orders")
-      .select("id, status")
-      .eq("id", parsed.data.orderId)
-      .eq("seller_id", sellerId)
-      .maybeSingle();
-
-    if (orderErr || !order) {
-      return { success: false, error: "This order does not belong to your seller account." };
-    }
-
-    if (order.status !== "PENDING_PAYMENT") {
-      if (order.status === "PAYMENT_SUBMITTED") {
-        return {
-          success: false,
-          error: "A payment reference has already been submitted for this order and is currently under review.",
-        };
-      }
-      return { success: false, error: "This order is not eligible for payment submission." };
-    }
-
-    // Mandatory payment screenshot check before submission
-    const { data: paymentRecord } = await admin
-      .from("payments")
-      .select("id")
-      .eq("order_id", parsed.data.orderId)
-      .maybeSingle();
-
-    let hasScreenshot = false;
-    if (paymentRecord) {
-      const { data: screenshotRecord } = await admin
-        .from("payment_screenshots")
-        .select("id")
-        .eq("payment_id", paymentRecord.id)
-        .maybeSingle();
-      if (screenshotRecord) {
-        hasScreenshot = true;
-      }
-    }
-
-    if (!hasScreenshot) {
-      return {
-        success: false,
-        error: "A payment screenshot is mandatory. Please upload your payment confirmation screenshot before submitting.",
-      };
-    }
-
-    const cleanUtr = parsed.data.utr ? parsed.data.utr.trim() : null;
-    const cleanPayer = parsed.data.payerName ? parsed.data.payerName.trim() : null;
-
-    const { error } = await admin.rpc("submit_manual_upi", {
-      p_order_id: parsed.data.orderId,
-      p_utr: cleanUtr || null,
-      p_payer_name: cleanPayer || null,
-    });
-
-    if (error) {
-      console.error("[Seller Order Diagnostic] RPC submit_manual_upi failed:", {
-        code: error.code,
-        message: error.message,
-      });
-      if (
-        error.message.includes("already been submitted") ||
-        error.message.includes("already attached") ||
-        error.message.includes("payments_manual_upi_utr_unique")
-      ) {
-        return {
-          success: false,
-          error: "Payment has already been submitted for this order.",
-        };
-      }
-      if (error.code === "22P02" || error.message.includes("enum payment_status")) {
-        return {
-          success: false,
-          error:
-            "Payment submission failed due to a database trigger transition conflict. Please ensure database migration 202610290006 is applied.",
-        };
-      }
-      return { success: false, error: "This payment cannot be submitted in its current state." };
-    }
-
-    revalidatePath(`/seller/orders/${parsed.data.orderId}`);
-    return {
-      success: true,
-      redirectUrl: `/seller/orders/${parsed.data.orderId}?submitted=1`,
-    };
-  } catch (err: unknown) {
-    if (isNextRedirectError(err)) {
-      throw err;
-    }
-    console.error("[Seller Operations Diagnostic] submitManualUpi unexpected error:", err);
-    return {
-      success: false,
-      error: err instanceof Error ? err.message : "Payment submission failed. Please try again.",
-    };
-  }
+  void formData;
+  await requireRole("SELLER");
+  return {
+    success: false,
+    error:
+      "Sellers have read-only access to customer payments. Customers must submit their payment screenshot directly.",
+  };
 }
 
 export async function verifyPayment(formData: FormData) {

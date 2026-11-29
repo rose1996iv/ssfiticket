@@ -10,10 +10,12 @@ import {
   RefreshCw,
   Save,
   ShieldCheck,
+  Trash2,
   Upload,
 } from "lucide-react";
 import {
   uploadSellerPaymentQr,
+  removeSellerPaymentQr,
   updateSellerPaymentDetails,
   createSellerOwnQrSignedUrl,
 } from "@/server/actions/sellerPaymentSettings";
@@ -54,6 +56,7 @@ export function SellerPaymentSettingsForm({
   } | null>(null);
 
   const [isUploading, startUploadTransition] = useTransition();
+  const [isRemoving, startRemoveTransition] = useTransition();
   const [isSaving, startSaveTransition] = useTransition();
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -112,6 +115,28 @@ export function SellerPaymentSettingsForm({
         setStatusMessage({
           type: "error",
           text: res.error || "Failed to save settings. Please try again.",
+        });
+      }
+    });
+  };
+
+  const handleRemoveQr = () => {
+    setStatusMessage(null);
+    startRemoveTransition(async () => {
+      const res = await removeSellerPaymentQr();
+      if (res.success) {
+        setHasQr(false);
+        setIsQrActive(false);
+        setPreviewUrl(null);
+        setSelectedFile(null);
+        setStatusMessage({
+          type: "success",
+          text: "Payment QR code removed and deactivated for future orders.",
+        });
+      } else {
+        setStatusMessage({
+          type: "error",
+          text: res.error || "Failed to remove QR code. Please try again.",
         });
       }
     });
@@ -217,14 +242,30 @@ export function SellerPaymentSettingsForm({
             )}
 
             {hasQr && !selectedFile && (
-              <button
-                type="button"
-                onClick={handleLoadExistingPreview}
-                className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#7c1619] hover:underline"
-              >
-                <RefreshCw size={13} />
-                <span>View Current Saved QR</span>
-              </button>
+              <div className="flex flex-wrap items-center gap-4">
+                <button
+                  type="button"
+                  onClick={handleLoadExistingPreview}
+                  disabled={isRemoving}
+                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#7c1619] hover:underline disabled:opacity-50"
+                >
+                  <RefreshCw size={13} />
+                  <span>View Current Saved QR</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleRemoveQr}
+                  disabled={isRemoving}
+                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-red-700 hover:underline disabled:opacity-50"
+                >
+                  {isRemoving ? (
+                    <Loader2 size={13} className="animate-spin" />
+                  ) : (
+                    <Trash2 size={13} />
+                  )}
+                  <span>{isRemoving ? "Removing QR..." : "Remove QR"}</span>
+                </button>
+              </div>
             )}
           </div>
 

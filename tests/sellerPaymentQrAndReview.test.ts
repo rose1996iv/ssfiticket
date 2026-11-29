@@ -4,6 +4,9 @@ import fs from "node:fs";
 import path from "node:path";
 import {
   MAX_SELLER_PAYMENT_QR_BYTES,
+  resolveSellerPaymentSettingsPatch,
+  SELLER_QR_ADMIN_ACTIVATION_ERROR,
+  SELLER_QR_MISSING_PREREQS_ERROR,
   validateSellerPaymentQr,
 } from "../src/lib/payment/sellerQr.ts";
 
@@ -339,8 +342,8 @@ test("Fix 2 and Fix 3: Mandatory Screenshot Server-Side Enforcement", () => {
     "publicOrder.ts must verify screenshot before calling submit_manual_upi RPC"
   );
   assert.ok(
-    operationsSrc.includes("payment_screenshots") && operationsSrc.includes("A payment screenshot is mandatory"),
-    "operations.ts must verify screenshot before calling submit_manual_upi RPC"
+    operationsSrc.includes("Sellers have read-only access to customer payments"),
+    "operations.ts submitManualUpi must enforce read-only seller policy"
   );
 
   // Verify database RPCs enforce screenshot check in SQL
@@ -615,6 +618,8 @@ test("PostgREST Ambiguity Disambiguation: All orders <-> sellers embeds use expl
 test("Strict Seller QR Policy: Admin QR Activation, Self-Approval Prevention, and UPI ID Enforcement", () => {
   const sellerSrc = fs.readFileSync(path.resolve("src/server/actions/seller.ts"), "utf-8");
   const sellerSettingsSrc = fs.readFileSync(path.resolve("src/server/actions/sellerPaymentSettings.ts"), "utf-8");
+  const sellerQrSrc = fs.readFileSync(path.resolve("src/lib/payment/sellerQr.ts"), "utf-8");
+  const phase5OpsSrc = fs.readFileSync(path.resolve("src/lib/mobile/phase5Operations.ts"), "utf-8");
   const referralSrc = fs.readFileSync(path.resolve("src/lib/validation/referral.ts"), "utf-8");
   const publicOrderSrc = fs.readFileSync(path.resolve("src/server/actions/publicOrder.ts"), "utf-8");
   const operationsSrc = fs.readFileSync(path.resolve("src/server/actions/operations.ts"), "utf-8");
@@ -634,17 +639,106 @@ test("Strict Seller QR Policy: Admin QR Activation, Self-Approval Prevention, an
     "seller.ts must export getAdminSellerQrSignedUrl"
   );
 
-  // 2. Sellers cannot self-approve QR upon upload or update
+  // 2. Sellers cannot self-approve QR upon upload or update across BOTH Web and Mobile
   assert.ok(
     sellerSettingsSrc.includes("is_qr_active: false"),
     "sellerPaymentSettings.ts must set is_qr_active: false on new upload awaiting admin approval"
   );
   assert.ok(
-    sellerSettingsSrc.includes("Seller QR activation requires Administrator verification"),
-    "sellerPaymentSettings.ts must block seller self-activation"
+    sellerSettingsSrc.includes("resolveSellerPaymentSettingsPatch"),
+    "sellerPaymentSettings.ts must enforce shared resolveSellerPaymentSettingsPatch policy"
+  );
+  assert.ok(
+    sellerSettingsSrc.includes("removeSellerPaymentQr"),
+    "sellerPaymentSettings.ts must support removeSellerPaymentQr parity"
+  );
+  assert.ok(
+    phase5OpsSrc.includes("is_qr_active: false"),
+    "phase5Operations.ts must reset is_qr_active: false on mobile QR upload/replacement"
+  );
+  assert.ok(
+    phase5OpsSrc.includes("resolveSellerPaymentSettingsPatch"),
+    "phase5Operations.ts must enforce shared resolveSellerPaymentSettingsPatch policy"
+  );
+  assert.ok(
+    sellerQrSrc.includes("Seller QR activation requires Administrator verification"),
+    "sellerQr.ts must define Administrator verification requirement message"
   );
 
-  // 3. Strict UPI ID check: referral, publicOrder, operations require upi_id alongside active QR
+  // 3. Behavioral parity verification of resolveSellerPaymentSettingsPatch
+  const basePending = {
+    upiId: "seller001@okaxis",
+    accountName: "Seller One",
+    paymentInstructions: "Pay exact total",
+    qrStoragePath: "seller-1/qr.png",
+    isQrActive: false,
+  };
+
+  // 3a. Enabling without QR image fails (400)
+  const noQr = resolveSellerPaymentSettingsPatch(
+    { ...basePending, qrStoragePath: null },
+    { isQrActive: true }
+  );
+  assert.equal(noQr.ok, false);
+  if (!noQr.ok) {
+    assert.equal(noQr.status, 400);
+    assert.equal(noQr.error, SELLER_QR_MISSING_PREREQS_ERROR);
+  }
+
+  // 3b. Enabling without UPI ID fails (400)
+  const noUpi = resolveSellerPaymentSettingsPatch(
+    { ...basePending, upiId: null },
+    { isQrActive: true }
+  );
+  assert.equal(noUpi.ok, false);
+  if (!noUpi.ok) {
+    assert.equal(noUpi.status, 400);
+    assert.equal(noUpi.error, SELLER_QR_MISSING_PREREQS_ERROR);
+  }
+
+  // 3c. Self-activation with valid QR + UPI while pending Admin approval fails (403)
+  const selfActivate = resolveSellerPaymentSettingsPatch(basePending, {
+    isQrActive: true,
+  });
+  assert.equal(selfActivate.ok, false);
+  if (!selfActivate.ok) {
+    assert.equal(selfActivate.status, 403);
+    assert.equal(selfActivate.error, SELLER_QR_ADMIN_ACTIVATION_ERROR);
+  }
+
+  // 3d. Already Admin-approved QR remains active across metadata updates
+  const alreadyApproved = resolveSellerPaymentSettingsPatch(
+    { ...basePending, isQrActive: true },
+    { accountName: "Updated Name", isQrActive: true }
+  );
+  assert.equal(alreadyApproved.ok, true);
+  if (alreadyApproved.ok) {
+    assert.equal(alreadyApproved.isQrActive, true);
+    assert.equal(alreadyApproved.accountName, "Updated Name");
+  }
+
+  // 3e. Clearing UPI while keeping QR active is rejected (400)
+  const clearUpiWhileActive = resolveSellerPaymentSettingsPatch(
+    { ...basePending, isQrActive: true },
+    { upiId: "" }
+  );
+  assert.equal(clearUpiWhileActive.ok, false);
+  if (!clearUpiWhileActive.ok) {
+    assert.equal(clearUpiWhileActive.status, 400);
+    assert.equal(clearUpiWhileActive.error, SELLER_QR_MISSING_PREREQS_ERROR);
+  }
+
+  // 3f. Voluntary deactivation succeeds
+  const disable = resolveSellerPaymentSettingsPatch(
+    { ...basePending, isQrActive: true },
+    { isQrActive: false }
+  );
+  assert.equal(disable.ok, true);
+  if (disable.ok) {
+    assert.equal(disable.isQrActive, false);
+  }
+
+  // 4. Strict UPI ID check: referral, publicOrder, operations require upi_id alongside active QR
   assert.ok(
     referralSrc.includes("!data.is_qr_active || !data.qr_storage_path || !data.upi_id"),
     "referral.ts must require upi_id alongside qr_storage_path"
@@ -658,7 +752,7 @@ test("Strict Seller QR Policy: Admin QR Activation, Self-Approval Prevention, an
     "operations.ts must require upi_id alongside qr_storage_path"
   );
 
-  // 4. Screenshot replacement flow in paymentScreenshot.ts
+  // 5. Screenshot replacement flow in paymentScreenshot.ts
   assert.ok(
     paymentScreenshotSrc.includes("SCREENSHOT_REPLACED"),
     "paymentScreenshot.ts must log SCREENSHOT_REPLACED event upon replacement"
@@ -710,6 +804,55 @@ test("Pending Payments PGRST201 Disambiguation: Snapshot Seller & Operational Se
   assert.ok(
     adminPaymentDetailSrc.includes("snapshot_upi_id") && !adminPaymentDetailSrc.includes("payment_destination_"),
     "Payment Detail page must use canonical snapshot_upi_id column and never payment_destination_*"
+  );
+});
+
+test("Seller Read-Only Customer Payments & Admin-Only Delivery Boundaries", () => {
+  const operationsSrc = fs.readFileSync(path.resolve("src/server/actions/operations.ts"), "utf-8");
+  const sellerOrderPageSrc = fs.readFileSync(path.resolve("src/app/seller/orders/[orderId]/page.tsx"), "utf-8");
+  const sellerOrderPaymentPageSrc = fs.readFileSync(
+    path.resolve("src/app/seller/orders/[orderId]/payment/page.tsx"),
+    "utf-8"
+  );
+  const sellerSettingsFormSrc = fs.readFileSync(
+    path.resolve("src/components/seller/SellerPaymentSettingsForm.tsx"),
+    "utf-8"
+  );
+
+  // 1. submitManualUpi must reject seller payment mutations under read-only policy
+  assert.ok(
+    operationsSrc.includes("Sellers have read-only access to customer payments"),
+    "submitManualUpi must enforce read-only seller policy"
+  );
+
+  // 2. Seller order detail page must not expose WhatsApp delivery or payment-proof submission controls
+  assert.ok(
+    !sellerOrderPageSrc.includes("WhatsAppTicketDeliveryButton"),
+    "Seller order detail page must not render WhatsAppTicketDeliveryButton"
+  );
+  assert.ok(
+    !sellerOrderPageSrc.includes("Submit Payment Proof for Customer"),
+    "Seller order detail page must not link to seller payment proof submission"
+  );
+  assert.ok(
+    sellerOrderPageSrc.includes("SellerReadOnlyScreenshotViewer"),
+    "Seller order detail page must use read-only screenshot viewer"
+  );
+  assert.ok(
+    sellerOrderPageSrc.includes("OrderCollaborationCard"),
+    "Seller order detail page must preserve advisory review collaboration card"
+  );
+
+  // 3. Seller payment subpage must not render SellerUpiPaymentForm
+  assert.ok(
+    !sellerOrderPaymentPageSrc.includes("SellerUpiPaymentForm"),
+    "Seller order payment subpage must not render editable SellerUpiPaymentForm"
+  );
+
+  // 4. Seller settings form must expose Remove QR control
+  assert.ok(
+    sellerSettingsFormSrc.includes("removeSellerPaymentQr"),
+    "SellerPaymentSettingsForm must integrate removeSellerPaymentQr"
   );
 });
 

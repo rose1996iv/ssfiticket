@@ -17,7 +17,6 @@ import {
   handleMobileSellerOrderDetailGet,
   handleMobileSellerOrderPaymentSubmitPost,
   handleMobileSellerOrderScreenshotPost,
-  handleMobileSellerOrdersGet,
   handleMobileSellerOrdersPost,
   handleMobileSuperAdminOverviewGet,
   handleMobileSuperAdminPaymentScreenshotGet,
@@ -499,7 +498,7 @@ test("Phase 3.3 Seller Mobile API v1: Dashboard, Customer Lookup, Order Creation
     assert.equal(createdRes.status, 201);
   });
 
-  await t.test("Seller order detail and UTR submission enforce ownership isolation, screenshot requirement, and duplicate prevention", async () => {
+  await t.test("Seller order detail enforces ownership isolation and read-only policy blocks Seller payment submission (403)", async () => {
     resetRateLimitsForTesting();
 
     const otherOrderGet = await handleMobileSellerOrderDetailGet(
@@ -509,60 +508,21 @@ test("Phase 3.3 Seller Mobile API v1: Dashboard, Customer Lookup, Order Creation
     );
     assert.equal(otherOrderGet.status, 404);
 
-    const crossSellerPay = await handleMobileSellerOrderPaymentSubmitPost(
+    let rpcInvoked = false;
+    const sellerPayBlocked = await handleMobileSellerOrderPaymentSubmitPost(
       {
         headers: authHeaders(),
-        json: async () => ({ utr: "UTR99887766", payerName: "Ramesh" }),
-      },
-      ORDER_B_ID,
-      makeOpsDeps({
-        submitSellerManualUpiRpc: async () => {
-          throw new Error("OWNERSHIP_DENIED");
-        },
-      })
-    );
-    assert.equal(crossSellerPay.status, 403);
-
-    const dupPay = await handleMobileSellerOrderPaymentSubmitPost(
-      {
-        headers: authHeaders(),
-        json: async () => ({ utr: "UTR99887766", payerName: "Ramesh" }),
+        json: async () => ({ payerName: "Ramesh" }),
       },
       ORDER_A_ID,
       makeOpsDeps({
         submitSellerManualUpiRpc: async () => {
-          throw new Error("ALREADY_SUBMITTED");
+          rpcInvoked = true;
         },
       })
     );
-    assert.equal(dupPay.status, 400);
-
-    const missingScreenPay = await handleMobileSellerOrderPaymentSubmitPost(
-      {
-        headers: authHeaders(),
-        json: async () => ({ utr: "UTR99887766", payerName: "Ramesh" }),
-      },
-      ORDER_A_ID,
-      makeOpsDeps({
-        submitSellerManualUpiRpc: async () => {
-          throw new Error("SCREENSHOT_REQUIRED");
-        },
-      })
-    );
-    assert.equal(missingScreenPay.status, 400);
-
-    const validPay = await handleMobileSellerOrderPaymentSubmitPost(
-      {
-        headers: authHeaders(),
-        json: async () => ({ utr: "UTR99887766", payerName: "Ramesh" }),
-      },
-      ORDER_A_ID,
-      makeOpsDeps({
-        getSellerOrderById: async () =>
-          makeSellerOrder({ status: "PAYMENT_SUBMITTED" }),
-      })
-    );
-    assert.equal(validPay.status, 200);
+    assert.equal(sellerPayBlocked.status, 403);
+    assert.equal(rpcInvoked, false);
   });
 });
 
@@ -865,7 +825,6 @@ test("Phase 3.3 Finalization: Mobile Screenshot Upload & Security Regression Sui
   const VALID_PNG_BYTES = new Uint8Array([
     0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
   ]);
-  const SPOOFED_BYTES = new Uint8Array([0x3c, 0x73, 0x76, 0x67, 0x3e]); // <svg>
 
   function makeMultipartReq(file?: File | null, ip = "198.51.100.70") {
     return {
@@ -878,7 +837,7 @@ test("Phase 3.3 Finalization: Mobile Screenshot Upload & Security Regression Sui
     };
   }
 
-  await t.test("Enforces authentication, SELLER role, and cross-seller ownership isolation", async () => {
+  await t.test("Enforces authentication (401), non-seller role block (403), and read-only Seller policy blocking customer screenshot upload (403)", async () => {
     resetRateLimitsForTesting();
 
     const validFile = new File([VALID_PNG_BYTES], "proof.png", {
@@ -902,99 +861,30 @@ test("Phase 3.3 Finalization: Mobile Screenshot Upload & Security Regression Sui
     );
     assert.equal(adminNotSeller.status, 403);
 
-    const crossSeller = await handleMobileSellerOrderScreenshotPost(
+    let uploadInvoked = false;
+    const sellerBlocked = await handleMobileSellerOrderScreenshotPost(
       makeMultipartReq(validFile, "198.51.100.73"),
-      ORDER_B_ID,
+      ORDER_A_ID,
       makeOpsDeps({
         uploadSellerOrderScreenshot: async () => {
-          throw new Error("OWNERSHIP_DENIED");
+          uploadInvoked = true;
+          return {
+            replaced: false,
+            contentType: "image/png",
+            fileSizeBytes: VALID_PNG_BYTES.byteLength,
+            uploadedAt: "2026-11-21T09:00:00.000Z",
+          };
         },
       })
     );
-    assert.equal(crossSeller.status, 403);
+    assert.equal(sellerBlocked.status, 403);
+    assert.equal(uploadInvoked, false);
   });
 
-  await t.test("Rejects spoofed MIME/magic-bytes, path-traversal filenames, mismatched extensions, oversized files, and public buckets", async () => {
-    resetRateLimitsForTesting();
-
-    const spoofedFile = new File([SPOOFED_BYTES], "proof.png", {
-      type: "image/png",
-    });
-    const spoofedRes = await handleMobileSellerOrderScreenshotPost(
-      makeMultipartReq(spoofedFile),
-      ORDER_A_ID,
-      makeOpsDeps()
-    );
-    assert.equal(spoofedRes.status, 400);
-
-    const mismatchedExt = new File([VALID_PNG_BYTES], "proof.jpg", {
-      type: "image/png",
-    });
-    const mismatchRes = await handleMobileSellerOrderScreenshotPost(
-      makeMultipartReq(mismatchedExt),
-      ORDER_A_ID,
-      makeOpsDeps()
-    );
-    assert.equal(mismatchRes.status, 400);
-
+  await t.test("validateMobileScreenshotFilename rejects path-traversal and mismatched extensions", () => {
     assert.throws(() => validateMobileScreenshotFilename("../evil.png", "image/png"));
     assert.throws(() => validateMobileScreenshotFilename("shell.svg", "image/png"));
-
-    const publicBucketRes = await handleMobileSellerOrderScreenshotPost(
-      makeMultipartReq(new File([VALID_PNG_BYTES], "proof.png", { type: "image/png" })),
-      ORDER_A_ID,
-      makeOpsDeps({
-        uploadSellerOrderScreenshot: async () => {
-          throw new Error("PUBLIC_BUCKET_VIOLATION");
-        },
-      })
-    );
-    assert.equal(publicBucketRes.status, 503);
-  });
-
-  await t.test("Accepts valid PNG upload (201), supports safe duplicate replacement (200), and never leaks storage paths or public URLs", async () => {
-    resetRateLimitsForTesting();
-    const validFile = new File([VALID_PNG_BYTES], "upi-proof.png", {
-      type: "image/png",
-    });
-
-    const firstRes = await handleMobileSellerOrderScreenshotPost(
-      makeMultipartReq(validFile),
-      ORDER_A_ID,
-      makeOpsDeps({
-        uploadSellerOrderScreenshot: async () => ({
-          replaced: false,
-          contentType: "image/png",
-          fileSizeBytes: VALID_PNG_BYTES.byteLength,
-          uploadedAt: "2026-11-21T09:00:00.000Z",
-        }),
-      })
-    );
-    assert.equal(firstRes.status, 201);
-    const firstBody = (await firstRes.json()) as {
-      data: Record<string, unknown>;
-    };
-    assert.equal(firstBody.data.replaced, false);
-    assert.equal("storagePath" in firstBody.data, false);
-    assert.equal("publicUrl" in firstBody.data, false);
-
-    const replaceRes = await handleMobileSellerOrderScreenshotPost(
-      makeMultipartReq(validFile),
-      ORDER_A_ID,
-      makeOpsDeps({
-        uploadSellerOrderScreenshot: async () => ({
-          replaced: true,
-          contentType: "image/png",
-          fileSizeBytes: VALID_PNG_BYTES.byteLength,
-          uploadedAt: "2026-11-21T09:05:00.000Z",
-        }),
-      })
-    );
-    assert.equal(replaceRes.status, 200);
-    const replaceBody = (await replaceRes.json()) as {
-      data: { replaced: boolean };
-    };
-    assert.equal(replaceBody.data.replaced, true);
+    assert.doesNotThrow(() => validateMobileScreenshotFilename("upi-proof.png", "image/png"));
   });
 
   await t.test("sanitizePostgrestSearchTerm strips PostgREST filter injection characters", () => {
@@ -1006,93 +896,35 @@ test("Phase 3.3 Finalization: Mobile Screenshot Upload & Security Regression Sui
   });
 
   await t.test(
-    "POST /api/mobile/v1/seller/orders/[orderId]/payment accepts omitted UTR with optional payerName and paymentNote, rejects missing screenshot, and never auto-verifies",
+    "POST /api/mobile/v1/seller/orders/[orderId]/payment denies Seller payment mutations (403) and unauthenticated requests (401)",
     async () => {
-      let capturedRpcArgs: {
-        utr: string | null;
-        payerName: string | null;
-        paymentNote?: string | null;
-      } | null = null;
+      resetRateLimitsForTesting();
 
-      const reqNoUtr = {
-        headers: authHeaders(),
-        json: async () => ({
-          payerName: "Ramesh Kumar",
-          paymentNote: "Paid via GPay screenshot uploaded",
-        }),
-      };
+      const unauth = await handleMobileSellerOrderPaymentSubmitPost(
+        {
+          headers: new Headers({ "x-real-ip": "198.51.100.74" }),
+          json: async () => ({ payerName: "Ramesh Kumar" }),
+        },
+        ORDER_A_ID,
+        makeOpsDeps()
+      );
+      assert.equal(unauth.status, 401);
 
       const res = await handleMobileSellerOrderPaymentSubmitPost(
-        reqNoUtr,
-        ORDER_A_ID,
-        makeOpsDeps({
-          submitSellerManualUpiRpc: async (input) => {
-            capturedRpcArgs = {
-              utr: input.utr,
-              payerName: input.payerName,
-              paymentNote: input.paymentNote,
-            };
-          },
-          getSellerOrderById: async () => ({
-            id: ORDER_A_ID,
-            orderNumber: "ORD-2026-000101",
-            quantity: 2,
-            totalAmountPaise: 20000,
-            status: "PAYMENT_SUBMITTED",
-            createdAt: "2026-11-21T13:00:00.000Z",
-            customer: {
-              fullName: "Ramesh Kumar",
-              phone: "+919876543210",
-              whatsappNumber: "+919876543210",
-              email: "ramesh@example.test",
-            },
-            payment: {
-              id: PAYMENT_A_ID,
-              status: "SUBMITTED",
-              utrReference: null,
-              payerName: "Ramesh Kumar",
-              rejectionReason: null,
-              submittedAt: "2026-11-21T13:05:00.000Z",
-              hasScreenshot: true,
-            },
-            tickets: [],
-            upiInstructions: {
-              payeeName: "Alpha Seller",
-              upiId: "seller007@upi",
-              amountPaise: 20000,
-              currency: "INR",
-              upiUri: "upi://pay?pa=seller007%40upi&am=200.00&cu=INR",
-              paymentInstructions: null,
-              isQrActive: true,
-            },
+        {
+          headers: authHeaders("198.51.100.75"),
+          json: async () => ({
+            payerName: "Ramesh Kumar",
+            paymentNote: "Paid via GPay screenshot uploaded",
           }),
-        })
-      );
-
-      assert.equal(res.status, 200);
-      assert.deepEqual(capturedRpcArgs, {
-        utr: null,
-        payerName: "Ramesh Kumar",
-        paymentNote: "Paid via GPay screenshot uploaded",
-      });
-      const body = (await res.json()) as {
-        data: { order: { status: string; payment: { status: string }; tickets: unknown[] } };
-      };
-      assert.equal(body.data.order.status, "PAYMENT_SUBMITTED");
-      assert.equal(body.data.order.payment.status, "SUBMITTED");
-      assert.equal(body.data.order.tickets.length, 0);
-
-      // Missing screenshot returns 400 BAD_REQUEST
-      const resNoScreenshot = await handleMobileSellerOrderPaymentSubmitPost(
-        reqNoUtr,
+        },
         ORDER_A_ID,
-        makeOpsDeps({
-          submitSellerManualUpiRpc: async () => {
-            throw new Error("SCREENSHOT_REQUIRED");
-          },
-        })
+        makeOpsDeps()
       );
-      assert.equal(resNoScreenshot.status, 400);
+
+      assert.equal(res.status, 403);
+      const body = (await res.json()) as { error?: { code?: string } };
+      assert.equal(body.error?.code, "FORBIDDEN");
     }
   );
 });

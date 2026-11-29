@@ -8,7 +8,11 @@ import {
   getClientIpFromHeaders,
 } from "../security/rateLimit.ts";
 import {
+  resolveSellerPaymentSettingsPatch,
+  SELLER_ACCOUNT_NAME_MAX_LENGTH,
+  SELLER_PAYMENT_INSTRUCTIONS_MAX_LENGTH,
   SELLER_PAYMENT_QR_BUCKET,
+  SELLER_UPI_ID_MAX_LENGTH,
   validateSellerPaymentQr,
   type SellerPaymentQrType,
 } from "../payment/sellerQr.ts";
@@ -20,7 +24,6 @@ import { validateMobileScreenshotFilename } from "./operations.ts";
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
-const UPI_ID_RE = /^[a-zA-Z0-9._-]{2,64}@[a-zA-Z0-9.-]{2,64}$/;
 const SAFE_SCREENSHOT_PATH_RE = /^[0-9a-f-]{36}\.(jpg|jpeg|png|webp)$/i;
 
 export const SELLER_RECOMMENDATION_VALUES = [
@@ -36,17 +39,26 @@ const patchSellerPaymentSettingsSchema = z.object({
   upiId: z
     .string()
     .trim()
-    .max(128, "UPI ID cannot exceed 128 characters.")
+    .max(
+      SELLER_UPI_ID_MAX_LENGTH,
+      `UPI ID cannot exceed ${SELLER_UPI_ID_MAX_LENGTH} characters.`
+    )
     .optional(),
   accountName: z
     .string()
     .trim()
-    .max(120, "Account / payee name cannot exceed 120 characters.")
+    .max(
+      SELLER_ACCOUNT_NAME_MAX_LENGTH,
+      `Account holder name cannot exceed ${SELLER_ACCOUNT_NAME_MAX_LENGTH} characters.`
+    )
     .optional(),
   paymentInstructions: z
     .string()
     .trim()
-    .max(400, "Payment instructions cannot exceed 400 characters.")
+    .max(
+      SELLER_PAYMENT_INSTRUCTIONS_MAX_LENGTH,
+      `Payment instructions cannot exceed ${SELLER_PAYMENT_INSTRUCTIONS_MAX_LENGTH} characters.`
+    )
     .optional(),
   isQrActive: z.boolean().optional(),
 });
@@ -371,12 +383,15 @@ function defaultPhase5Deps(): Phase5Dependencies {
         });
       if (uploadErr) throw new Error("QR_UPLOAD_FAILED");
 
+      const nowIso = new Date().toISOString();
       const { error: updateErr } = await db
         .from("sellers")
         .update({
           qr_storage_path: storagePath,
           qr_content_type: contentType,
-          updated_at: new Date().toISOString(),
+          qr_updated_at: nowIso,
+          is_qr_active: false, // Uploaded/replaced QR requires Admin activation before accepting orders
+          updated_at: nowIso,
         })
         .eq("id", sellerId)
         .eq("profile_id", profileId);
@@ -399,6 +414,7 @@ function defaultPhase5Deps(): Phase5Dependencies {
           content_type: contentType,
           file_size_bytes: bytes.byteLength,
           replaced: Boolean(existingPath),
+          is_qr_active: false,
           source: "mobile_api_v1",
         },
       });
@@ -843,14 +859,12 @@ function defaultPhase5Deps(): Phase5Dependencies {
 
       const isStaff =
         actorRoles.includes("SUPER_ADMIN") || actorRoles.includes("ADMIN");
+      if (!isStaff) {
+        throw new Error("OWNERSHIP_DENIED");
+      }
       const sellerObj = Array.isArray(order.sellers)
         ? order.sellers[0]
         : order.sellers;
-      const sellerProfileId = (sellerObj as { profile_id?: string } | null)
-        ?.profile_id;
-      if (!isStaff && sellerProfileId !== actorUserId) {
-        throw new Error("OWNERSHIP_DENIED");
-      }
 
       const rawTickets = Array.isArray(order.tickets) ? order.tickets : [];
       const activeTickets = rawTickets.filter(
@@ -1086,47 +1100,29 @@ export async function handleMobileSellerPaymentSettingsPatch(
     );
   }
 
-  const nextUpiId =
-    parsed.data.upiId !== undefined
-      ? parsed.data.upiId.trim() || null
-      : s.upi_id;
-  if (nextUpiId && !UPI_ID_RE.test(nextUpiId)) {
-    return mobileError(
-      400,
-      "BAD_REQUEST",
-      "Enter a valid UPI ID (e.g. name@bank)."
-    );
-  }
+  const resolved = resolveSellerPaymentSettingsPatch(
+    {
+      upiId: s.upi_id,
+      accountName: s.account_name,
+      paymentInstructions: s.payment_instructions,
+      qrStoragePath: s.qr_storage_path,
+      isQrActive: s.is_qr_active,
+    },
+    parsed.data
+  );
 
-  const nextAccountName =
-    parsed.data.accountName !== undefined
-      ? parsed.data.accountName.trim() || null
-      : s.account_name;
-  const nextInstructions =
-    parsed.data.paymentInstructions !== undefined
-      ? parsed.data.paymentInstructions.trim() || null
-      : s.payment_instructions;
-  const requestedActive =
-    parsed.data.isQrActive !== undefined
-      ? parsed.data.isQrActive
-      : s.is_qr_active;
-
-  if (requestedActive && (!nextUpiId || !s.qr_storage_path)) {
-    return mobileError(
-      400,
-      "BAD_REQUEST",
-      "Both a valid UPI ID and an uploaded QR image are required before enabling your payment QR."
-    );
+  if (!resolved.ok) {
+    return mobileError(resolved.status, resolved.code, resolved.error);
   }
 
   try {
     await d.updateSellerPaymentSettings({
       sellerId: s.id,
       profileId: auth.user.id,
-      upiId: nextUpiId,
-      accountName: nextAccountName,
-      paymentInstructions: nextInstructions,
-      isQrActive: requestedActive,
+      upiId: resolved.upiId,
+      accountName: resolved.accountName,
+      paymentInstructions: resolved.paymentInstructions,
+      isQrActive: resolved.isQrActive,
     });
   } catch {
     return mobileError(500, "INTERNAL_ERROR", "Unable to save payment settings.");
@@ -1140,10 +1136,10 @@ export async function handleMobileSellerPaymentSettingsPatch(
     settings: {
       sellerCode: s.seller_code,
       displayName: s.display_name,
-      upiId: nextUpiId,
-      accountName: nextAccountName,
-      paymentInstructions: nextInstructions,
-      isQrActive: requestedActive,
+      upiId: resolved.upiId,
+      accountName: resolved.accountName,
+      paymentInstructions: resolved.paymentInstructions,
+      isQrActive: resolved.isQrActive,
       hasQrImage: Boolean(s.qr_storage_path),
       qrContentType: s.qr_content_type,
       qrPreviewUrl: preview?.url ?? null,
@@ -1213,6 +1209,7 @@ export async function handleMobileSellerPaymentQrPost(
       {
         replaced: uploaded.replaced,
         contentType: uploaded.contentType,
+        isQrActive: false,
         qrPreviewUrl: preview?.url ?? null,
         qrPreviewExpiresInSeconds: preview?.expiresInSeconds ?? null,
       },
@@ -1581,7 +1578,7 @@ export async function handleMobileAdminOrderWhatsAppGet(
   const d = { ...defaultPhase5Deps(), ...deps };
   const auth = await authenticateWithRoles(
     request.headers,
-    ["SUPER_ADMIN", "ADMIN", "SELLER"],
+    ["SUPER_ADMIN", "ADMIN"],
     d
   );
   if (!auth.ok) return auth.response;

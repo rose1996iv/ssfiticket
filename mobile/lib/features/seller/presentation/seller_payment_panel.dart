@@ -11,7 +11,7 @@ import 'seller_operations_controller.dart';
 
 /// Dedicated Seller Payment Panel displayed after creating or selecting an order.
 /// Renders the server-verified UPI QR code, Open UPI App action, copyable UPI ID
-/// and payment link, screenshot preview upload, and screenshot-only proof submission.
+/// and payment link, read-only payment confirmation status, and advisory review.
 class SellerPaymentPanel extends ConsumerStatefulWidget {
   const SellerPaymentPanel({
     super.key,
@@ -94,10 +94,6 @@ class _SellerPaymentPanelState extends ConsumerState<SellerPaymentPanel> {
       order: order,
       seller: widget.seller,
     );
-    final staged = opsState.stagedScreenshot;
-    final stagedFormat =
-        staged != null ? inspectImageMagicBytes(staged.bytes) : null;
-    final hasAnyScreenshot = staged != null || order.payment.hasScreenshot;
 
     return Card(
       key: const Key('seller_payment_panel'),
@@ -347,177 +343,39 @@ class _SellerPaymentPanelState extends ConsumerState<SellerPaymentPanel> {
               ),
             ],
 
-            // Screenshot upload & proof submission (UTR omitted)
+            // Read-only customer payment confirmation status (Admin-verified)
             if (order.isAwaitingPayment) ...[
               const Divider(height: AppSpacing.lg),
               Row(
                 children: [
                   const Expanded(
                     child: Text(
-                      'Payment Confirmation Screenshot',
+                      'Customer Payment Confirmation',
                       style: TextStyle(fontWeight: FontWeight.w700),
                     ),
                   ),
-                  const StatusBadge(
-                    label: 'Required',
-                    tone: StatusTone.accent,
+                  StatusBadge(
+                    label: order.payment.hasScreenshot
+                        ? 'Submitted by Customer'
+                        : 'Awaiting Customer',
+                    tone: order.payment.hasScreenshot
+                        ? StatusTone.success
+                        : StatusTone.warning,
                   ),
                 ],
               ),
-              const SizedBox(height: AppSpacing.xxs),
-              Text(
-                order.payment.hasScreenshot && staged == null
-                    ? 'Screenshot already uploaded securely to private storage. You may replace it or submit proof below.'
-                    : 'Upload a JPEG, PNG, or WebP payment confirmation screenshot (max 2 MB) after customer pays.',
-                style: Theme.of(context).textTheme.bodySmall,
-              ),
               const SizedBox(height: AppSpacing.xs),
-              if (opsState.screenshotUploadError != null) ...[
-                NoticeBanner(
-                  tone: StatusTone.error,
-                  message: opsState.screenshotUploadError!.message,
-                ),
-                const SizedBox(height: AppSpacing.xs),
-              ],
-              if (staged != null) ...[
-                Container(
-                  padding: const EdgeInsets.all(AppSpacing.xs),
-                  decoration: BoxDecoration(
-                    color: semantic.surfaceSubtle,
-                    borderRadius: BorderRadius.circular(AppRadii.md),
-                    border: Border.all(color: semantic.borderSubtle),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      ClipRRect(
-                        borderRadius: BorderRadius.circular(AppRadii.sm),
-                        child: Image.memory(
-                          staged.bytes,
-                          key: const Key('seller_screenshot_preview_image'),
-                          height: 150,
-                          fit: BoxFit.contain,
-                          errorBuilder: (_, _, _) => const SizedBox(
-                            height: 64,
-                            child: Center(
-                              child: Icon(Icons.image_outlined, size: 32),
-                            ),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(height: AppSpacing.xs),
-                      Row(
-                        children: [
-                          StatusBadge(
-                            label:
-                                '${stagedFormat?.displayLabel ?? 'IMAGE'} • ${(staged.bytes.length / 1024).toStringAsFixed(0)} KB',
-                            tone: StatusTone.success,
-                          ),
-                          const Spacer(),
-                          TextButton(
-                            key: const Key('seller_replace_staged_button'),
-                            onPressed: (opsState.isUploadingScreenshot ||
-                                    opsState.isSubmittingUpi)
-                                ? null
-                                : opsCtrl.pickScreenshotForPreview,
-                            child: const Text('Replace'),
-                          ),
-                          TextButton(
-                            key: const Key('seller_remove_staged_button'),
-                            onPressed: (opsState.isUploadingScreenshot ||
-                                    opsState.isSubmittingUpi)
-                                ? null
-                                : opsCtrl.clearStagedScreenshot,
-                            child: const Text('Remove'),
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
-                ),
-              ] else
-                OutlinedButton.icon(
-                  key: const Key('seller_upload_screenshot_button'),
-                  onPressed: (opsState.isUploadingScreenshot ||
-                          opsState.isSubmittingUpi)
-                      ? null
-                      : opsCtrl.pickScreenshotForPreview,
-                  icon: Icon(
-                    order.payment.hasScreenshot
-                        ? Icons.check_circle_outline
-                        : Icons.upload_file_outlined,
-                  ),
-                  label: Text(
-                    opsState.isUploadingScreenshot
-                        ? 'Uploading Screenshot...'
-                        : (order.payment.hasScreenshot
-                            ? 'Replace Payment Screenshot'
-                            : 'Select Payment Screenshot (Required)'),
-                  ),
-                ),
-              const SizedBox(height: AppSpacing.sm),
-              Text(
-                'Optional Payment Details',
-                style: Theme.of(context).textTheme.labelLarge,
+              NoticeBanner(
+                key: const Key('seller_readonly_payment_notice'),
+                tone: StatusTone.accent,
+                message: order.payment.hasScreenshot
+                    ? 'Payment screenshot was submitted by the customer and is '
+                        'read-only for sellers. An Administrator verifies the '
+                        'payment and issues tickets.'
+                    : 'Share the UPI QR/payment link above with the customer. '
+                        'Only the customer can upload their payment confirmation '
+                        'screenshot directly; sellers have read-only access.',
               ),
-              const SizedBox(height: AppSpacing.xs),
-              TextField(
-                key: const Key('seller_upi_payer_field'),
-                controller: widget.payerNameCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'Payer Account Holder Name (optional)',
-                  isDense: true,
-                ),
-              ),
-              const SizedBox(height: AppSpacing.xs),
-              TextField(
-                key: const Key('seller_payment_note_field'),
-                controller: widget.paymentNoteCtrl,
-                maxLines: 2,
-                maxLength: 300,
-                decoration: const InputDecoration(
-                  labelText: 'Payment Note (optional)',
-                  hintText: 'Any helpful note for admin verification',
-                  isDense: true,
-                  counterText: '',
-                ),
-              ),
-              if (opsState.upiSubmissionError != null) ...[
-                const SizedBox(height: AppSpacing.xs),
-                NoticeBanner(
-                  tone: StatusTone.error,
-                  message: opsState.upiSubmissionError!.message,
-                ),
-              ],
-              const SizedBox(height: AppSpacing.sm),
-              AppPrimaryButton(
-                key: const Key('seller_submit_upi_button'),
-                isLoading:
-                    opsState.isSubmittingUpi || opsState.isUploadingScreenshot,
-                label: opsState.isUploadingScreenshot
-                    ? 'Uploading Screenshot...'
-                    : (opsState.isSubmittingUpi
-                        ? 'Submitting Payment Proof...'
-                        : 'Submit Payment Proof for Verification'),
-                onPressed: (opsState.isSubmittingUpi ||
-                        opsState.isUploadingScreenshot)
-                    ? null
-                    : () async {
-                        await opsCtrl.submitPaymentProof(
-                          orderId: order.id,
-                          payerName: widget.payerNameCtrl.text,
-                          paymentNote: widget.paymentNoteCtrl.text,
-                        );
-                      },
-              ),
-              if (!hasAnyScreenshot) ...[
-                const SizedBox(height: AppSpacing.xxs),
-                Text(
-                  'Admin manually verifies your screenshot before tickets are issued.',
-                  style: Theme.of(context).textTheme.labelSmall,
-                  textAlign: TextAlign.center,
-                ),
-              ],
             ],
           ],
         ),

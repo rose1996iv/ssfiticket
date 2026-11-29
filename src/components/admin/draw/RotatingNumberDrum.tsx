@@ -193,19 +193,23 @@ export function RotatingNumberDrum({
   };
 
   // Sync activeResult when results prop updates (e.g. notification stamp or reconnect refresh)
-  useEffect(() => {
-    if (isSpinning || results.length === 0) return;
-    setActiveResult((prev) => {
-      if (prev) {
-        const updated = results.find((r) => r.id === prev.id);
-        if (updated) return updated;
+  const [prevResults, setPrevResults] = useState<DrawResultRecord[]>(results);
+  if (!isSpinning && results !== prevResults) {
+    setPrevResults(results);
+    if (results.length > 0) {
+      const updated = activeResult
+        ? results.find((r) => r.id === activeResult.id)
+        : undefined;
+      if (updated) {
+        setActiveResult(updated);
+      } else {
+        const latest = results[results.length - 1];
+        setActiveResult(latest);
+        setDisplayedChars(latest.ticket_number.split(""));
+        setStoppingReels(new Array(latest.ticket_number.length).fill(true));
       }
-      const latest = results[results.length - 1];
-      setDisplayedChars(latest.ticket_number.split(""));
-      setStoppingReels(new Array(latest.ticket_number.length).fill(true));
-      return latest;
-    });
-  }, [results, isSpinning]);
+    }
+  }
 
   // Clean up spin timers on unmount
   useEffect(() => {

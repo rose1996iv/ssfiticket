@@ -5,7 +5,6 @@ import { requireRole } from "@/lib/auth/server";
 import { manualUpiConfig } from "@/lib/config/payment";
 import { buildUpiPaymentUri, generateUpiQrDataUrl } from "@/lib/payment/upi";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
-import { SellerUpiPaymentForm } from "@/components/payment/SellerUpiPaymentForm";
 import { UpiPaymentBox } from "@/components/payment/UpiPaymentBox";
 
 
@@ -180,7 +179,22 @@ export default async function PaymentPage({
           </div>
         </div>
 
-        <SellerUpiPaymentForm orderId={order.id} isMock={manualUpiConfig.isMock} />
+        <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-4 text-xs text-amber-900">
+          <p className="font-bold">Read-Only Payment View</p>
+          <p className="mt-1">
+            Customers must submit their payment confirmation screenshot directly from their order link.
+            Sellers cannot submit, verify, or reject customer payment proof.
+          </p>
+        </div>
+
+        <div className="mt-4">
+          <Link
+            href={`/seller/orders/${order.id}`}
+            className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#7c1619] hover:underline"
+          >
+            <span>Back to Order Details</span>
+          </Link>
+        </div>
       </div>
     </>
   );

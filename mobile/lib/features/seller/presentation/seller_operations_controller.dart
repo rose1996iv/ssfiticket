@@ -882,7 +882,7 @@ class SellerOperationsController extends Notifier<SellerOperationsState> {
         clearStagedPaymentQr: true,
         paymentSettings: refreshed,
         lastSuccessNotice:
-            'Personal UPI QR uploaded to private storage. Enable QR below once your UPI ID is set.',
+            'Personal UPI QR uploaded to private storage. Save your UPI details and await Administrator verification to activate it.',
       );
       return refreshed;
     } on AppFailure catch (e) {
@@ -927,7 +927,7 @@ class SellerOperationsController extends Notifier<SellerOperationsState> {
         isUploadingPaymentQr: false,
         paymentSettings: refreshed,
         lastSuccessNotice:
-            'Personal UPI QR uploaded to private storage. Activate QR once your UPI ID is set.',
+            'Personal UPI QR uploaded to private storage. Save your UPI details and await Administrator verification to activate it.',
       );
       return refreshed;
     } on AppFailure catch (e) {

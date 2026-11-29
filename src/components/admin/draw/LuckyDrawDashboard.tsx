@@ -28,6 +28,11 @@ interface LuckyDrawDashboardProps {
 
 export function LuckyDrawDashboard({ initialData }: LuckyDrawDashboardProps) {
   const [data, setData] = useState<DrawOverviewData>(initialData);
+  const [prevInitialData, setPrevInitialData] = useState<DrawOverviewData>(initialData);
+  if (initialData !== prevInitialData) {
+    setPrevInitialData(initialData);
+    setData(initialData);
+  }
   const [activeTab, setActiveTab] = useState<"stage" | "eligibility" | "results" | "approval">(
     "stage"
   );
@@ -45,16 +50,13 @@ export function LuckyDrawDashboard({ initialData }: LuckyDrawDashboardProps) {
   const hadDisconnectRef = useRef(false);
   const refreshInFlightRef = useRef(false);
 
-  // Sync local state whenever server-rendered initialData updates
-  useEffect(() => {
-    setData(initialData);
-  }, [initialData]);
-
   // Modals state
   const [selectedResultIdForEvidence, setSelectedResultIdForEvidence] = useState<string | null>(null);
   const [isEvidenceModalOpen, setIsEvidenceModalOpen] = useState(false);
   const [selectedResultIdForNotify, setSelectedResultIdForNotify] = useState<string | null>(null);
   const [isNotifyModalOpen, setIsNotifyModalOpen] = useState(false);
+
+  const campaignId = data.campaign?.id;
 
   const refreshOverview = useCallback(async (isManual = false) => {
     if (refreshInFlightRef.current) return;
@@ -62,7 +64,7 @@ export function LuckyDrawDashboard({ initialData }: LuckyDrawDashboardProps) {
     setIsRefreshing(true);
     if (isManual) setRefreshError(null);
     try {
-      const res = await getDrawOverview(data.campaign?.id);
+      const res = await getDrawOverview(campaignId);
       if (res.success && res.data) {
         setData(res.data);
         setRefreshError(null);
@@ -78,7 +80,7 @@ export function LuckyDrawDashboard({ initialData }: LuckyDrawDashboardProps) {
       refreshInFlightRef.current = false;
       setIsRefreshing(false);
     }
-  }, [data.campaign?.id]);
+  }, [campaignId]);
 
   const handleRefresh = async () => {
     await refreshOverview(true);
@@ -86,7 +88,6 @@ export function LuckyDrawDashboard({ initialData }: LuckyDrawDashboardProps) {
 
   // Realtime subscription + browser online/visibility reconnect synchronization
   useEffect(() => {
-    const campaignId = data.campaign?.id;
     if (!campaignId) return;
 
     const handleOnline = () => {
@@ -149,7 +150,7 @@ export function LuckyDrawDashboard({ initialData }: LuckyDrawDashboardProps) {
         void supabase.removeChannel(channel);
       }
     };
-  }, [data.campaign?.id, refreshOverview]);
+  }, [campaignId, refreshOverview]);
 
   const handleDrawCompleted = (newResult: DrawResultRecord) => {
     setData((prev) => {

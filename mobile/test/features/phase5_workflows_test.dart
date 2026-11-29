@@ -340,6 +340,12 @@ void main() {
         find.byKey(const Key('seller_settings_save_button')),
         findsOneWidget,
       );
+      final qrSwitch = tester.widget<SwitchListTile>(
+        find.byKey(const Key('seller_settings_qr_active_switch')),
+      );
+      expect(qrSwitch.onChanged, isNull);
+      expect(qrSwitch.value, isFalse);
+      expect(find.text('NO QR UPLOADED'), findsOneWidget);
     });
   });
 

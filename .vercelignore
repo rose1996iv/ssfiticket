@@ -1,0 +1,8 @@
+# Exclude local Flutter build artifacts, archives, and audit reports from Vercel CLI uploads
+mobile/build
+mobile/.dart_tool
+mobile/android/.gradle
+*.zip
+reports
+scripts
+app.png

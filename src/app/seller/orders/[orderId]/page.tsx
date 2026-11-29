@@ -3,9 +3,9 @@ import { notFound } from "next/navigation";
 import { ArrowLeft, CheckCircle2, Send, Ticket } from "lucide-react";
 import { requireRole } from "@/lib/auth/server";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
-import { WhatsAppTicketDeliveryButton } from "@/components/delivery/WhatsAppTicketDeliveryButton";
-
-export const instant = false;
+import { getOrderCollaborationNotes } from "@/server/actions/orderCollaboration";
+import { OrderCollaborationCard } from "@/components/admin/OrderCollaborationCard";
+import { SellerReadOnlyScreenshotViewer } from "@/components/seller/SellerReadOnlyScreenshotViewer";
 
 type SellerOrder = {
   id: string;
@@ -18,9 +18,12 @@ type SellerOrder = {
     | { full_name: string; phone?: string | null; whatsapp_number?: string | null; email?: string | null }
     | null;
   payments: {
+    id: string;
     status: string;
     utr_reference: string | null;
+    payer_name: string | null;
     rejection_reason: string | null;
+    payment_screenshots?: { id: string } | { id: string }[] | null;
   }[];
   tickets: { ticket_number: string; status: string }[];
 };
@@ -50,7 +53,7 @@ export default async function SellerOrderPage({
   const { data } = await db
     .from("orders")
     .select(
-      "id, order_number, quantity, total_amount_paise, status, customers(full_name, phone, whatsapp_number, email), payments(status, utr_reference, rejection_reason), tickets(ticket_number, status)"
+      "id, order_number, quantity, total_amount_paise, status, customers(full_name, phone, whatsapp_number, email), payments(id, status, utr_reference, payer_name, rejection_reason, payment_screenshots(id)), tickets(ticket_number, status)"
     )
     .eq("id", orderId)
     .eq("seller_id", seller.id)
@@ -61,6 +64,10 @@ export default async function SellerOrderPage({
 
   const customer = Array.isArray(order.customers) ? order.customers[0] : order.customers;
   const payment = order.payments[0];
+  const rawScreenshots = payment?.payment_screenshots;
+  const hasScreenshot = Array.isArray(rawScreenshots)
+    ? rawScreenshots.length > 0
+    : Boolean(rawScreenshots);
 
   // Fetch delivery status for this seller's order
   const { data: rawDeliveries = [] } = await db
@@ -70,6 +77,7 @@ export default async function SellerOrderPage({
 
   const deliveries = rawDeliveries as Array<{ channel: string; status: string; sent_at: string | null }>;
   const isIssued = order.status === "TICKETS_ISSUED";
+  const collabRes = await getOrderCollaborationNotes(order.id);
 
   return (
     <div className="mx-auto max-w-3xl space-y-6">
@@ -155,14 +163,22 @@ export default async function SellerOrderPage({
           )}
         </dl>
 
-        {order.status === "PENDING_PAYMENT" && (
-          <div className="mt-6 border-t border-[#f0e7df] pt-5">
-            <Link
-              href={`/seller/orders/${order.id}/payment`}
-              className="inline-flex items-center gap-2 rounded-xl bg-[#7c1619] px-6 py-3 text-xs font-bold text-white shadow-xs transition hover:bg-[#631214]"
-            >
-              <span>Submit Payment Proof for Customer</span>
-            </Link>
+        {payment?.id && (
+          <div className="mt-6 border-t border-[#f0e7df] pt-5 space-y-3">
+            <SellerReadOnlyScreenshotViewer
+              paymentId={payment.id}
+              hasScreenshot={hasScreenshot}
+            />
+            {order.status === "PENDING_PAYMENT" && (
+              <div>
+                <Link
+                  href={`/seller/orders/${order.id}/payment`}
+                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#7c1619] hover:underline"
+                >
+                  <span>View Seller Payment QR &amp; Instructions (Read-Only)</span>
+                </Link>
+              </div>
+            )}
           </div>
         )}
 
@@ -183,27 +199,9 @@ export default async function SellerOrderPage({
                 </div>
               ))}
             </div>
-
-            {/* Direct WhatsApp Click-to-Chat for Seller */}
-            {customer?.phone && (
-              <div className="mt-5 rounded-xl border border-emerald-200 bg-emerald-50/50 p-4">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div>
-                    <h3 className="text-xs font-bold uppercase tracking-wider text-emerald-900">
-                      Deliver to Customer (100% Free WhatsApp)
-                    </h3>
-                    <p className="mt-0.5 text-xs text-emerald-800">
-                      Launch WhatsApp Click-to-Chat with tickets pre-filled for {customer.full_name} ({customer.phone}).
-                    </p>
-                  </div>
-                  <WhatsAppTicketDeliveryButton
-                    orderId={order.id}
-                    recipientPhone={customer.phone}
-                    initialStatus={deliveries.find((d) => d.channel === "WHATSAPP")?.status}
-                  />
-                </div>
-              </div>
-            )}
+            <p className="mt-3 text-xs text-[#705a54]">
+              Ticket issuance and customer delivery (Email / WhatsApp) are managed exclusively by SSFI Administrators.
+            </p>
           </div>
         )}
 
@@ -228,6 +226,12 @@ export default async function SellerOrderPage({
           </div>
         )}
       </div>
+
+      <OrderCollaborationCard
+        orderId={order.id}
+        viewerRole="SELLER"
+        initialNotes={collabRes.notes}
+      />
     </div>
   );
 }

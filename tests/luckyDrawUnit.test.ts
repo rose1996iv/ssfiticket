@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
 import {
   sortTicketsCanonically,
   computeCanonicalSnapshotHash,
@@ -295,5 +297,36 @@ test("Lucky Draw Unit Test Suite — Cryptography & Canonical Determinism", asyn
     assert.equal(formatPrizeWinnerLabel(3), "3rd Prize Winner");
     assert.equal(formatPrizeWinnerLabel(4), "4th Prize Winner");
     assert.equal(formatPrizeWinnerLabel(5), "5th Prize Winner");
+  });
+
+  await t.test("public homepage announces published results in Hero and anchors id='official-draw-results'", () => {
+    const homePageSrc = fs.readFileSync(
+      path.resolve("src/app/(public)/page.tsx"),
+      "utf8"
+    );
+    const winnersSectionSrc = fs.readFileSync(
+      path.resolve("src/components/home/PublicDrawWinnersSection.tsx"),
+      "utf8"
+    );
+
+    // Dynamic SSR & no-cache / TICKET_NUMBER_ONLY RPC preserved
+    assert.ok(homePageSrc.includes('export const dynamic = "force-dynamic"'));
+    assert.ok(homePageSrc.includes("await connection()"));
+    assert.ok(homePageSrc.includes("getPublicDrawWinners(activeCampaignPublicId)"));
+
+    // Hero announcement + View Winning Tickets CTA targeting #official-draw-results
+    assert.ok(homePageSrc.includes("Official Draw Results Published"));
+    assert.ok(homePageSrc.includes("View Winning Tickets"));
+    assert.ok(homePageSrc.includes('href="#official-draw-results"'));
+
+    // Results section rendered directly after Hero (before Guaranteed Celebration Prizes)
+    const winnersRenderIdx = homePageSrc.indexOf("<PublicDrawWinnersSection");
+    const prizesCardIdx = homePageSrc.indexOf("Guaranteed Celebration Prizes");
+    assert.ok(winnersRenderIdx > 0 && prizesCardIdx > winnersRenderIdx);
+
+    // Stable anchor ID and empty-state suppression preserved
+    assert.ok(winnersSectionSrc.includes('id="official-draw-results"'));
+    assert.ok(winnersSectionSrc.includes("if (winners.length === 0)"));
+    assert.ok(winnersSectionSrc.includes('rpc("get_public_draw_winners"'));
   });
 });

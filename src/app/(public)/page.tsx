@@ -2,7 +2,7 @@ import Link from "next/link";
 import { connection } from "next/server";
 
 
-import { ArrowRight, Gift, LogIn, QrCode, ShieldCheck, Sparkles, Ticket } from "lucide-react";
+import { ArrowRight, Gift, LogIn, QrCode, ShieldCheck, Sparkles, Ticket, Trophy } from "lucide-react";
 import { Logo } from "@/components/brand/Logo";
 import { HeroBackgroundVideo } from "@/components/home/HeroBackgroundVideo";
 import { PurchaseGuideline } from "@/components/home/PurchaseGuideline";
@@ -57,6 +57,7 @@ export default async function Home({
   const publicSellers = await getPublicSellerDirectory();
   const publicWinnersRes = await getPublicDrawWinners(activeCampaignPublicId);
   const publicWinners = publicWinnersRes.success && publicWinnersRes.data ? publicWinnersRes.data : [];
+  const hasPublishedResults = publicWinners.length > 0;
 
   return (
     <main className="min-h-screen bg-[#fffaf7] text-[#35110f]">
@@ -92,9 +93,20 @@ export default async function Home({
         <div className="pointer-events-none absolute -right-24 -top-24 h-80 w-80 rounded-full border-[32px] border-[#d6a23b]/20 z-1" />
 
         <div className="relative z-10 mx-auto max-w-5xl animate-subtle-fade">
-          <div className="mb-6 inline-flex items-center gap-2 rounded-full bg-white/10 px-3.5 py-1 text-xs font-bold tracking-widest uppercase text-[#f3ce75] backdrop-blur-xs">
-            <Sparkles size={14} />
-            <span>Official Fundraising Campaign</span>
+          <div className="mb-6 flex flex-wrap items-center gap-3">
+            <div className="inline-flex items-center gap-2 rounded-full bg-white/10 px-3.5 py-1 text-xs font-bold tracking-widest uppercase text-[#f3ce75] backdrop-blur-xs">
+              <Sparkles size={14} aria-hidden="true" />
+              <span>Official Fundraising Campaign</span>
+            </div>
+            {hasPublishedResults && (
+              <a
+                href="#official-draw-results"
+                className="inline-flex items-center gap-2 rounded-full border border-[#f3ce75]/60 bg-[#f3ce75]/20 px-4 py-1 text-xs font-bold tracking-wider uppercase text-[#fef3c7] backdrop-blur-xs transition hover:bg-[#f3ce75]/30"
+              >
+                <Trophy size={14} aria-hidden="true" />
+                <span>Official Draw Results Published</span>
+              </a>
+            )}
           </div>
 
           <h1 className="glitch-title max-w-3xl text-4xl font-bold tracking-tight sm:text-6xl drop-shadow-sm">
@@ -106,6 +118,16 @@ export default async function Home({
           </p>
 
           <div className="mt-9 flex flex-wrap items-center gap-4">
+            {hasPublishedResults && (
+              <a
+                href="#official-draw-results"
+                className="inline-flex items-center gap-2 rounded-full bg-[#f3ce75] px-7 py-4 text-sm font-bold text-[#35110f] shadow-lg transition hover:bg-[#e5be60] hover:scale-105"
+              >
+                <Trophy size={18} aria-hidden="true" />
+                <span>View Winning Tickets</span>
+                <ArrowRight size={16} aria-hidden="true" />
+              </a>
+            )}
             <Link
               href="/buy"
               prefetch={false}
@@ -118,6 +140,12 @@ export default async function Home({
           </div>
         </div>
       </section>
+
+      {/* Official Certified Draw Winners (TICKET_NUMBER_ONLY — shown immediately below Hero when EXECUTED) */}
+      <PublicDrawWinnersSection
+        initialWinners={publicWinners}
+        campaignPublicId={activeCampaignPublicId}
+      />
 
       {/* Information Cards */}
       <section className="mx-auto grid max-w-5xl gap-6 px-6 py-12 sm:grid-cols-3 sm:px-10 sm:py-16">
@@ -148,12 +176,6 @@ export default async function Home({
           </dl>
         </article>
       </section>
-
-      {/* Official Certified Draw Winners (TICKET_NUMBER_ONLY — shown when draw is EXECUTED) */}
-      <PublicDrawWinnersSection
-        initialWinners={publicWinners}
-        campaignPublicId={activeCampaignPublicId}
-      />
 
       {/* Step-by-Step Ticket Purchase Guideline */}
       <PurchaseGuideline

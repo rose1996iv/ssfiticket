@@ -114,7 +114,10 @@ export function PublicDrawWinnersSection({
   }
 
   return (
-    <section className="mx-auto max-w-5xl px-6 pb-8 sm:px-10">
+    <section
+      id="official-draw-results"
+      className="mx-auto max-w-5xl px-6 pb-4 pt-10 scroll-mt-6 sm:px-10"
+    >
       <div className="rounded-3xl border-2 border-[#d6a23b]/60 bg-white p-6 shadow-md sm:p-8">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-[#f0e7df] pb-4 mb-6">
           <div className="flex items-center gap-3">
